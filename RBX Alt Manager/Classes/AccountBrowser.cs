@@ -388,7 +388,72 @@ namespace RBX_Alt_Manager.Classes
                     await page.EvaluateExpressionAsync(script);
         }
 
-        public async Task Login(string Username = "", string Password = "", string[] Arguments = null) => await LaunchBrowser("https://roblox.com/login", Arguments: Arguments, PostNavigation: async (page) => await LoginTask(page, Username, Password));
+        public async Task Login(string Username = "", string Password = "", string[] Arguments = null)
+        {
+            // Сначала пробуем войти чистым HTTP — порт способа из RobloxKeeper, где он работает.
+            // Страница логина с «Verify you are human» при этом вообще не открывается: Роблокс
+            // отвечает доказательством работы на тот же самый POST /v2/login, и его считается
+            // здесь, за секунды. Браузер включаем только если HTTP не дотянул — двухшаговая
+            // проверка, непривычный тип челленджа, сетевая ошибка.
+            if (!string.IsNullOrEmpty(Username) && !string.IsNullOrEmpty(Password) &&
+                (!AccountManager.General.Exists("HttpLogin") || AccountManager.General.Get<bool>("HttpLogin")) &&
+                await LoginOverHttp(Username, Password)) return;
+
+            await LaunchBrowser("https://roblox.com/login", Arguments: Arguments, PostNavigation: async (page) => await LoginTask(page, Username, Password));
+        }
+
+        /// <summary>
+        /// Вход без браузера. true — аккаунт добавлен (или добавиться не мог: Роблокс отверг
+        /// сами данные), false — нужен браузер, чтобы человек довёл вход сам.
+        /// </summary>
+        private async Task<bool> LoginOverHttp(string Username, string Password)
+        {
+            RobloxHttpLogin.Result R = await RobloxHttpLogin.LoginAsync(Username, Password,
+                RobloxHttpLogin.PickProxyLine(),
+                Message =>
+                {
+                    LoginTrace.Line("вход " + Username, Message);
+                    Program.Logger.Info($"[вход {Username}] {Message}");
+                });
+
+            if (R.Ok && !string.IsNullOrEmpty(R.SessionCookie))
+            {
+                var Added = AccountManager.AddAccount(R.SessionCookie, Password);
+
+                if (Added != null)
+                {
+                    Program.Logger.Info($"[вход] {Username}: готово чистым HTTP за {R.Ms} мс " +
+                        $"(прокси {(string.IsNullOrEmpty(R.ProxyHost) ? "нет" : R.ProxyHost)}), аккаунт в списке");
+                    return true;
+                }
+
+                Program.Logger.Warn($"[вход] {Username}: куку получил, но Роблокс по ней аккаунт не " +
+                    "вернул (my/account/json) — пробую браузером");
+                return false;
+            }
+
+            if (R.TwoStepRequired)
+            {
+                Program.Logger.Warn($"[вход] {Username}: аккаунт просит двухшаговую проверку — " +
+                    "её проходит только человек, открываю браузер");
+                return false;
+            }
+
+            // Неверный пароль/заблокированный аккаунт: окном это не чинится, второй раз тот же
+            // запрос даст тот же ответ. Пишем в лог ровно то, что сказал Роблокс.
+            if (R.Status == 400 || R.Status == 401 ||
+                (R.Status == 403 && string.IsNullOrEmpty(R.ChallengeType) && R.ErrorCode >= 0))
+            {
+                Program.Logger.Error($"[вход] {Username}: Роблокс отказал в самих данных - HTTP " +
+                    $"{R.Status}{(R.ErrorCode >= 0 ? " code=" + R.ErrorCode : "")} " +
+                    $"{(string.IsNullOrEmpty(R.ErrorMessage) ? "без сообщения" : "«" + R.ErrorMessage + "»")}; " +
+                    "браузер тут не поможет");
+                return true;
+            }
+
+            Program.Logger.Warn($"[вход] {Username}: чистым HTTP не вышло ({R}) — пробую браузером");
+            return false;
+        }
 
         public async Task LoginTask(Page page, string Username = "", string Password = "")
         {
@@ -625,7 +690,7 @@ namespace RBX_Alt_Manager.Classes
             // ищем видимую кнопку с подходящей подписью и бьём по её центру.
             try
             {
-                JObject Spot = await page.EvaluateFunctionAsync<JObject>(@"() => {
+                string Raw = await page.EvaluateFunctionAsync<string>(@"() => {
                     const norm = (x) => (x || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
                     const want = ['verify', 'verifyhuman', 'continue', 'submit', 'confirm', 'checkagain', 'imt-human', 'imhuman'];
                     const pool = Array.from(document.querySelectorAll('button, [role=button], input[type=submit], a'));
@@ -639,8 +704,12 @@ namespace RBX_Alt_Manager.Classes
                     });
                     if (!n) return null;
                     const r = n.getBoundingClientRect();
-                    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+                    return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) });
                 }");
+
+                // Разбираем сами: PuppeteerSharp 20 раскладывает ответ через System.Text.Json,
+                // а тот не умеет наполнять Newtonsoft JObject - падает на первом же булеане.
+                JObject Spot = string.IsNullOrEmpty(Raw) || Raw == "null" ? null : JObject.Parse(Raw);
 
                 if (Spot != null)
                     await DispatchLoginClickAsync(page, Spot.Value<decimal>("x"), Spot.Value<decimal>("y"));
@@ -1226,12 +1295,12 @@ namespace RBX_Alt_Manager.Classes
             }
 
             if (prefer) best = prefer;
-            if (!best) return { ok: false, buttons: info.join(' / ') };
+            if (!best) return JSON.stringify({ ok: false, buttons: info.join(' / ') });
 
             best.scrollIntoView({ block: 'center' });
             const r2 = best.getBoundingClientRect();
 
-            return {
+            return JSON.stringify({
                 ok: true,
                 x: Math.round(r2.left + r2.width / 2),
                 y: Math.round(r2.top + r2.height / 2),
@@ -1248,7 +1317,12 @@ namespace RBX_Alt_Manager.Classes
 
             for (int attempt = 0; attempt < 10; attempt++)
             {
-                try { Spot = await page.EvaluateFunctionAsync<JObject>(SubmitPickerJs); }
+                try
+                {
+                    // Строкой, не JObject: см. комментарий у виджета челленджа.
+                    string Raw = await page.EvaluateFunctionAsync<string>(SubmitPickerJs);
+                    Spot = string.IsNullOrEmpty(Raw) || Raw == "null" ? null : JObject.Parse(Raw);
+                }
                 catch (Exception ex)
                 {
                     Program.Logger.Warn($"[AccountBrowser] пикер кнопки отправки упал: {ex.Message.Split('\n')[0]}");
@@ -1263,6 +1337,7 @@ namespace RBX_Alt_Manager.Classes
             {
                 Program.Logger.Warn("[AccountBrowser] кнопку отправки формы логина не нашёл - видимые кнопки страницы: «" +
                     (Spot?.Value<string>("buttons") ?? "<пусто>") + "» - жду, пока нажмут руками");
+                await DumpLoginPageAsync(page);
                 return false;
             }
 
@@ -1277,6 +1352,61 @@ namespace RBX_Alt_Manager.Classes
             {
                 Program.Logger.Warn($"[AccountBrowser] клик по кнопке отправки не прошёл: {ex.Message}");
                 return false;
+            }
+        }
+
+        private bool PageDumped = false;
+
+        /// <summary>
+        /// Что на странице логина на самом деле: поля, кнопки, заголовок, адрес. Разметка
+        /// страницы у Роблокса меняется чаще, чем наши селекторы, и гадать по логу «поле не
+        /// приняло фокус» бессмысленно - нужен настоящий список атрибутов. Печатается один раз
+        /// за попытку входа, чтобы не заливать лог.
+        /// </summary>
+        private async Task DumpLoginPageAsync(Page page)
+        {
+            if (PageDumped) return;
+
+            PageDumped = true;
+
+            try
+            {
+                string Dump = await page.EvaluateFunctionAsync<string>(@"() => {
+                    const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 46);
+                    const pick = (e) => ({
+                        tag: e.tagName.toLowerCase(),
+                        id: e.id || '',
+                        name: e.getAttribute('name') || '',
+                        type: e.getAttribute('type') || '',
+                        ph: norm(e.getAttribute('placeholder')),
+                        aria: norm(e.getAttribute('aria-label')),
+                        cls: norm(e.className).slice(0, 50),
+                        shown: e.getBoundingClientRect().width > 4 && e.getBoundingClientRect().height > 4,
+                    });
+                    const out = { url: location.href, title: document.title, inputs: [], buttons: [] };
+                    for (const e of document.querySelectorAll('input, textarea, [contenteditable=true]'))
+                        if (out.inputs.length < 10) out.inputs.push(pick(e));
+                    for (const e of document.querySelectorAll('button, [role=button], input[type=submit], a[href]'))
+                        if (out.buttons.length < 10) {
+                            const p = pick(e);
+                            p.text = norm(e.innerText || e.value);
+                            out.buttons.push(p);
+                        }
+                    return JSON.stringify(out);
+                }");
+
+                if (string.IsNullOrEmpty(Dump)) return;
+
+                JObject D = JObject.Parse(Dump);
+
+                Program.Logger.Warn("[AccountBrowser] страница логина сейчас: " +
+                    $"{D.Value<string>("url")} «{D.Value<string>("title")}»; " +
+                    $"поля: {D["inputs"]?.ToString(Formatting.None) ?? "[]"}; " +
+                    $"кнопки: {D["buttons"]?.ToString(Formatting.None) ?? "[]"}");
+            }
+            catch (Exception ex)
+            {
+                Program.Logger.Warn($"[AccountBrowser] дамп страницы логина не снят: {ex.Message.Split('\n')[0]}");
             }
         }
 

@@ -377,6 +377,7 @@
     </Compile>
     <Compile Include="Classes\GroupStore.cs" />
     <Compile Include="Classes\GroupManager.cs" />
+    <Compile Include="Classes\RobloxHttpLogin.cs" />
     <Compile Include="Classes\AvatarControl.cs">
       <SubType>UserControl</SubType>
     </Compile>
