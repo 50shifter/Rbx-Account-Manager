@@ -41,7 +41,23 @@ namespace RBX_Alt_Manager.Classes
         // Порядок на время одной перестройки групп
         private Dictionary<string, int> Ranks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, int> Counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        private bool Applying;
+
+        /// <summary>
+        /// Глубина «мы сами перестраиваем группы». Пока больше нуля, любые уведомления от
+        /// контрола о смене состояния группы — это эхо нашей же перестройки, а не действие
+        /// пользователя, и записывать их в журнал нельзя.
+        /// </summary>
+        private int Suppress;
+
+        /// <summary>
+        /// До этого момента переключение свёрнутости по клику по заголовку глушится: завершение
+        /// перетаскивания контрол видит как обычный клик по заголовку.
+        /// </summary>
+        private DateTime SuppressHeaderToggleUntil = DateTime.MinValue;
+
+        /// <summary>Нынешнее уведомление о группе — эхо наших действий, а не пользователя.</summary>
+        private bool Echo()
+            => Suppress > 0 || Dragging || PendingDragGroup != null || DateTime.UtcNow < SuppressHeaderToggleUntil;
 
         public GroupManager(GaplessListView View, OLVColumn GroupColumn)
         {
@@ -54,6 +70,7 @@ namespace RBX_Alt_Manager.Classes
 
             View.BeforeCreatingGroups += View_BeforeCreatingGroups;
             View.GroupStateChanged += View_GroupStateChanged;
+            View.GroupExpandingCollapsing += View_GroupExpandingCollapsing;
 
             View.MouseDown += View_MouseDown;
             View.MouseMove += View_MouseMove;
@@ -115,7 +132,7 @@ namespace RBX_Alt_Manager.Classes
 
             if (string.IsNullOrEmpty(Name)) return;
 
-            Applying = true;
+            Suppress++;
 
             try
             {
@@ -123,18 +140,29 @@ namespace RBX_Alt_Manager.Classes
                 Group.Tag = Name;
                 Group.Collapsed = GroupStore.IsCollapsed(Name);
             }
-            finally { Applying = false; }
+            finally { Suppress--; }
         }
 
         private void View_GroupStateChanged(object sender, GroupStateChangedEventArgs e)
         {
-            if (Applying) return;
+            if (Echo()) return;
 
             string Name = KeyOf(e.Group);
 
             if (string.IsNullOrEmpty(Name)) return;
 
             GroupStore.SetCollapsed(Name, e.Collapsed);
+        }
+
+        /// <summary>
+        /// Клик по заголовку группы для нативного контрола означает «свернуть/развернуть»,
+        /// а перетаскивание заголовка для него — тот же клик по заголовку. Отсюда и
+        /// «перетащил группу — она развернулась». На время перетаскивания и сразу после него
+        /// такое переключение отменяем: порядок меняется, свёрнутость остаётся.
+        /// </summary>
+        private void View_GroupExpandingCollapsing(object sender, GroupExpandingCollapsingEventArgs e)
+        {
+            if (Echo()) e.Canceled = true;
         }
 
         /// <summary>Группы в том порядке, в котором их сейчас показывает список.</summary>
@@ -149,6 +177,7 @@ namespace RBX_Alt_Manager.Classes
 
         private void Rebuild()
         {
+            Suppress++;
             View.SuspendDrawing();
 
             try
@@ -157,7 +186,11 @@ namespace RBX_Alt_Manager.Classes
                 // переприсваивает строки новым группам.
                 View.BuildGroups();
             }
-            finally { View.ResumeDrawing(); }
+            finally
+            {
+                View.ResumeDrawing();
+                Suppress--;
+            }
         }
 
         private void RememberAndRebuild()
@@ -364,6 +397,11 @@ namespace RBX_Alt_Manager.Classes
 
             PendingDragGroup = null;
             DropIndex = -1;
+
+            if (Dragging || Name != null)
+                // Контрол обработает отпускание как клик по заголовку чуть позже наших рук —
+                // глушим это переключение на короткое окно.
+                SuppressHeaderToggleUntil = DateTime.UtcNow.AddMilliseconds(500);
 
             if (Dragging)
             {

@@ -186,7 +186,7 @@ namespace RBX_Alt_Manager
             this.Remove.Name = "Remove";
             this.Remove.Size = new System.Drawing.Size(95, 23);
             this.Remove.TabIndex = 15;
-            this.Remove.Text = "Убрать";
+            this.Remove.Text = "Удалить";
             this.Remove.UseVisualStyleBackColor = true;
             this.Remove.Click += new System.EventHandler(this.Remove_Click);
             // 
@@ -195,9 +195,9 @@ namespace RBX_Alt_Manager
             this.JoinServer.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.JoinServer.Location = new System.Drawing.Point(503, 67);
             this.JoinServer.Name = "JoinServer";
-            this.JoinServer.Size = new System.Drawing.Size(198, 23);
+            this.JoinServer.Size = new System.Drawing.Size(167, 23);
             this.JoinServer.TabIndex = 4;
-            this.JoinServer.Text = "На сервер";
+            this.JoinServer.Text = "Зайти на сервер";
             this.JoinServer.UseVisualStyleBackColor = true;
             this.JoinServer.Click += new System.EventHandler(this.JoinServer_Click);
             // 
@@ -215,9 +215,9 @@ namespace RBX_Alt_Manager
             // SetAlias
             // 
             this.SetAlias.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.SetAlias.Location = new System.Drawing.Point(707, 122);
+            this.SetAlias.Location = new System.Drawing.Point(677, 122);
             this.SetAlias.Name = "SetAlias";
-            this.SetAlias.Size = new System.Drawing.Size(65, 23);
+            this.SetAlias.Size = new System.Drawing.Size(95, 23);
             this.SetAlias.TabIndex = 10;
             this.SetAlias.Text = "Прозвище";
             this.SetAlias.UseVisualStyleBackColor = true;
@@ -226,11 +226,11 @@ namespace RBX_Alt_Manager
             // Follow
             // 
             this.Follow.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.Follow.Location = new System.Drawing.Point(707, 96);
+            this.Follow.Location = new System.Drawing.Point(677, 96);
             this.Follow.Name = "Follow";
-            this.Follow.Size = new System.Drawing.Size(65, 23);
+            this.Follow.Size = new System.Drawing.Size(95, 23);
             this.Follow.TabIndex = 8;
-            this.Follow.Text = "Следовать за аккаунтом";
+            this.Follow.Text = "Следовать";
             this.SaveTooltip.SetToolTip(this.Follow,"Следовать за аккаунтом в его игру.");
             this.Follow.UseVisualStyleBackColor = true;
             this.Follow.Click += new System.EventHandler(this.Follow_Click);
@@ -248,9 +248,9 @@ namespace RBX_Alt_Manager
             // ServerList
             // 
             this.ServerList.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.ServerList.Location = new System.Drawing.Point(707, 67);
+            this.ServerList.Location = new System.Drawing.Point(677, 67);
             this.ServerList.Name = "ServerList";
-            this.ServerList.Size = new System.Drawing.Size(65, 23);
+            this.ServerList.Size = new System.Drawing.Size(95, 23);
             this.ServerList.TabIndex = 6;
             this.ServerList.Text = "Утилиты";
             this.SaveTooltip.SetToolTip(this.ServerList,"Здесь список серверов, список игр и избранное");
@@ -731,7 +731,7 @@ namespace RBX_Alt_Manager
             this.LaunchNexus.Name = "LaunchNexus";
             this.LaunchNexus.Size = new System.Drawing.Size(133, 23);
             this.LaunchNexus.TabIndex = 14;
-            this.LaunchNexus.Text = "Управление аккаунтами";
+            this.LaunchNexus.Text = "Контроль аккаунтов";
             this.LaunchNexus.UseVisualStyleBackColor = true;
             this.LaunchNexus.Click += new System.EventHandler(this.LaunchNexus_Click);
             // 
@@ -985,7 +985,7 @@ namespace RBX_Alt_Manager
             this.Add.Name = "Add";
             this.Add.Size = new System.Drawing.Size(95, 23);
             this.Add.TabIndex = 14;
-            this.Add.Text = "Добавить аккаунт";
+            this.Add.Text = "Добавить";
             this.Add.UseVisualStyleBackColor = true;
             this.Add.Click += new System.EventHandler(this.Add_Click);
             // 
@@ -1007,7 +1007,7 @@ namespace RBX_Alt_Manager
             this.UserID.BorderColor = System.Drawing.Color.FromArgb(((int)(((byte)(0)))), ((int)(((byte)(122)))), ((int)(((byte)(122)))), ((int)(((byte)(122)))));
             this.UserID.Location = new System.Drawing.Point(566, 98);
             this.UserID.Name = "UserID";
-            this.UserID.Size = new System.Drawing.Size(135, 20);
+            this.UserID.Size = new System.Drawing.Size(105, 20);
             this.UserID.TabIndex = 7;
             // 
             // Alias
@@ -1017,7 +1017,7 @@ namespace RBX_Alt_Manager
             this.Alias.Location = new System.Drawing.Point(504, 124);
             this.Alias.MaxLength = 30;
             this.Alias.Name = "Alias";
-            this.Alias.Size = new System.Drawing.Size(197, 20);
+            this.Alias.Size = new System.Drawing.Size(167, 20);
             this.Alias.TabIndex = 9;
             this.Alias.Text = "Прозвище";
             // 

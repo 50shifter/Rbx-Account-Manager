@@ -83,7 +83,7 @@
             // 
             this.SetBorder.Location = new System.Drawing.Point(139, 71);
             this.SetBorder.Name = "SetBorder";
-            this.SetBorder.Size = new System.Drawing.Size(108, 23);
+            this.SetBorder.Size = new System.Drawing.Size(117, 23);
             this.SetBorder.TabIndex = 3;
             this.SetBorder.Text = "Цвет рамки";
             this.SetBorder.UseVisualStyleBackColor = true;
@@ -105,7 +105,7 @@
             // 
             this.HideHeaders.Location = new System.Drawing.Point(139, 71);
             this.HideHeaders.Name = "HideHeaders";
-            this.HideHeaders.Size = new System.Drawing.Size(108, 23);
+            this.HideHeaders.Size = new System.Drawing.Size(117, 23);
             this.HideHeaders.TabIndex = 5;
             this.HideHeaders.Text = "Скрыть заголовки";
             this.HideHeaders.UseVisualStyleBackColor = true;
@@ -116,7 +116,7 @@
             // 
             this.ToggleDarkTopBar.Location = new System.Drawing.Point(139, 71);
             this.ToggleDarkTopBar.Name = "ToggleDarkTopBar";
-            this.ToggleDarkTopBar.Size = new System.Drawing.Size(108, 23);
+            this.ToggleDarkTopBar.Size = new System.Drawing.Size(117, 23);
             this.ToggleDarkTopBar.TabIndex = 6;
             this.ToggleDarkTopBar.Text = "Тёмная шапка";
             this.ToggleDarkTopBar.UseVisualStyleBackColor = true;
@@ -127,7 +127,7 @@
             // 
             this.ToggleTransparentBG.Location = new System.Drawing.Point(139, 71);
             this.ToggleTransparentBG.Name = "ToggleTransparentBG";
-            this.ToggleTransparentBG.Size = new System.Drawing.Size(108, 23);
+            this.ToggleTransparentBG.Size = new System.Drawing.Size(117, 23);
             this.ToggleTransparentBG.TabIndex = 7;
             this.ToggleTransparentBG.Text = "Прозрачный фон";
             this.ToggleTransparentBG.UseVisualStyleBackColor = true;

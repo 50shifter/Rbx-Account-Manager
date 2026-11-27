@@ -218,17 +218,17 @@ namespace RBX_Alt_Manager.Forms
             this.CommandText.BorderColor = System.Drawing.Color.FromArgb(((int)(((byte)(0)))), ((int)(((byte)(122)))), ((int)(((byte)(122)))), ((int)(((byte)(122)))));
             this.CommandText.Location = new System.Drawing.Point(68, 83);
             this.CommandText.Name = "CommandText";
-            this.CommandText.Size = new System.Drawing.Size(153, 20);
+            this.CommandText.Size = new System.Drawing.Size(110, 20);
             this.CommandText.TabIndex = 7;
             this.CommandText.KeyPress += new System.Windows.Forms.KeyPressEventHandler(this.CommandText_KeyPress);
             this.CommandText.KeyUp += new System.Windows.Forms.KeyEventHandler(this.CommandText_KeyUp);
             // 
             // SendCommand
             // 
-            this.SendCommand.Location = new System.Drawing.Point(227, 82);
+            this.SendCommand.Location = new System.Drawing.Point(184, 82);
             this.SendCommand.Margin = new System.Windows.Forms.Padding(3, 2, 3, 3);
             this.SendCommand.Name = "SendCommand";
-            this.SendCommand.Size = new System.Drawing.Size(49, 22);
+            this.SendCommand.Size = new System.Drawing.Size(92, 22);
             this.SendCommand.TabIndex = 9;
             this.SendCommand.Text = "Отправить";
             this.SendCommand.UseVisualStyleBackColor = true;
@@ -339,7 +339,7 @@ namespace RBX_Alt_Manager.Forms
             this.ExecuteButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
             this.ExecuteButton.Location = new System.Drawing.Point(6, 142);
             this.ExecuteButton.Name = "ExecuteButton";
-            this.ExecuteButton.Size = new System.Drawing.Size(75, 23);
+            this.ExecuteButton.Size = new System.Drawing.Size(100, 23);
             this.ExecuteButton.TabIndex = 10;
             this.ExecuteButton.Text = "Выполнить";
             this.ExecuteButton.UseVisualStyleBackColor = true;
@@ -801,7 +801,7 @@ namespace RBX_Alt_Manager.Forms
             this.AutoMinimizeCB.Location = new System.Drawing.Point(166, 174);
             this.AutoMinimizeCB.Margin = new System.Windows.Forms.Padding(3, 7, 3, 3);
             this.AutoMinimizeCB.Name = "AutoMinimizeCB";
-            this.AutoMinimizeCB.Size = new System.Drawing.Size(91, 17);
+            this.AutoMinimizeCB.Size = new System.Drawing.Size(186, 17);
             this.AutoMinimizeCB.TabIndex = 14;
             this.AutoMinimizeCB.Text = "Сворачивать автоматически";
             this.AutoMinimizeCB.UseVisualStyleBackColor = true;
@@ -810,7 +810,7 @@ namespace RBX_Alt_Manager.Forms
             // label8
             // 
             this.label8.AutoSize = true;
-            this.label8.Location = new System.Drawing.Point(263, 167);
+            this.label8.Location = new System.Drawing.Point(392, 167);
             this.label8.Name = "label8";
             this.label8.Padding = new System.Windows.Forms.Padding(0, 8, 0, 0);
             this.label8.Size = new System.Drawing.Size(68, 21);
@@ -820,7 +820,7 @@ namespace RBX_Alt_Manager.Forms
             // AutoMinIntervalNum
             // 
             this.SettingsLayoutPanel.SetFlowBreak(this.AutoMinIntervalNum, true);
-            this.AutoMinIntervalNum.Location = new System.Drawing.Point(337, 170);
+            this.AutoMinIntervalNum.Location = new System.Drawing.Point(466, 170);
             this.AutoMinIntervalNum.Maximum = new decimal(new int[] {
             3000,
             0,
@@ -880,7 +880,7 @@ namespace RBX_Alt_Manager.Forms
             this.AutoCloseType.Items.AddRange(new object[] {
             "Per Instance",
             "Global"});
-            this.AutoCloseType.Location = new System.Drawing.Point(100, 3);
+            this.AutoCloseType.Location = new System.Drawing.Point(181, 3);
             this.AutoCloseType.Name = "AutoCloseType";
             this.AutoCloseType.Size = new System.Drawing.Size(90, 21);
             this.AutoCloseType.TabIndex = 21;
@@ -959,7 +959,7 @@ namespace RBX_Alt_Manager.Forms
             this.AutoCloseCB.Location = new System.Drawing.Point(3, 7);
             this.AutoCloseCB.Margin = new System.Windows.Forms.Padding(3, 7, 3, 3);
             this.AutoCloseCB.Name = "AutoCloseCB";
-            this.AutoCloseCB.Size = new System.Drawing.Size(91, 17);
+            this.AutoCloseCB.Size = new System.Drawing.Size(175, 17);
             this.AutoCloseCB.TabIndex = 16;
             this.AutoCloseCB.Text = "Закрывать автоматически";
             this.AutoCloseCB.UseVisualStyleBackColor = true;
@@ -994,7 +994,7 @@ namespace RBX_Alt_Manager.Forms
             this.NexusDocsButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
             this.NexusDocsButton.Location = new System.Drawing.Point(92, 337);
             this.NexusDocsButton.Name = "NexusDocsButton";
-            this.NexusDocsButton.Size = new System.Drawing.Size(94, 23);
+            this.NexusDocsButton.Size = new System.Drawing.Size(97, 23);
             this.NexusDocsButton.TabIndex = 4;
             this.NexusDocsButton.Text = "Документация";
             this.NexusDocsButton.UseVisualStyleBackColor = true;

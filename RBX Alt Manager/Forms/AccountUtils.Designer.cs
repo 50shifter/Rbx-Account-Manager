@@ -153,7 +153,7 @@
             // 
             this.textBox5.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
             this.textBox5.BorderColor = System.Drawing.Color.FromArgb(((int)(((byte)(0)))), ((int)(((byte)(122)))), ((int)(((byte)(122)))), ((int)(((byte)(122)))));
-            this.textBox5.Location = new System.Drawing.Point(283, 130);
+            this.textBox5.Location = new System.Drawing.Point(210, 130);
             this.textBox5.MaxLength = 4;
             this.textBox5.Name = "textBox5";
             this.textBox5.Size = new System.Drawing.Size(52, 20);
@@ -165,9 +165,9 @@
             // button7
             // 
             this.button7.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
-            this.button7.Location = new System.Drawing.Point(341, 129);
+            this.button7.Location = new System.Drawing.Point(264, 129);
             this.button7.Name = "button7";
-            this.button7.Size = new System.Drawing.Size(51, 22);
+            this.button7.Size = new System.Drawing.Size(128, 22);
             this.button7.TabIndex = 12;
             this.button7.Text = "Разблокировать";
             this.button7.UseVisualStyleBackColor = true;
@@ -203,10 +203,10 @@
             // 
             // Block
             // 
-            this.Block.Location = new System.Drawing.Point(83, 101);
+            this.Block.Location = new System.Drawing.Point(116, 101);
             this.Block.Margin = new System.Windows.Forms.Padding(0);
             this.Block.Name = "Block";
-            this.Block.Size = new System.Drawing.Size(55, 22);
+            this.Block.Size = new System.Drawing.Size(102, 22);
             this.Block.TabIndex = 8;
             this.Block.Text = "Заблокировать";
             this.Block.UseVisualStyleBackColor = true;
@@ -219,7 +219,7 @@
             this.SetDisplayName.Name = "SetDisplayName";
             this.SetDisplayName.Size = new System.Drawing.Size(109, 22);
             this.SetDisplayName.TabIndex = 1003;
-            this.SetDisplayName.Text = "Задать отображаемое имя";
+            this.SetDisplayName.Text = "Задать имя";
             this.SetDisplayName.UseVisualStyleBackColor = true;
             this.SetDisplayName.Click += new System.EventHandler(this.SetDisplayName_Click);
             // 
@@ -228,9 +228,9 @@
             this.AddFriend.Location = new System.Drawing.Point(11, 101);
             this.AddFriend.Margin = new System.Windows.Forms.Padding(0);
             this.AddFriend.Name = "AddFriend";
-            this.AddFriend.Size = new System.Drawing.Size(72, 22);
+            this.AddFriend.Size = new System.Drawing.Size(103, 22);
             this.AddFriend.TabIndex = 1004;
-            this.AddFriend.Text = "Добавить в друзья";
+            this.AddFriend.Text = "Добавить друга";
             this.AddFriend.UseVisualStyleBackColor = true;
             this.AddFriend.Click += new System.EventHandler(this.AddFriend_Click);
             // 

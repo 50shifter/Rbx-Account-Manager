@@ -314,7 +314,7 @@ namespace RBX_Alt_Manager
             this.Favorite.Name = "Favorite";
             this.Favorite.Size = new System.Drawing.Size(130, 23);
             this.Favorite.TabIndex = 8;
-            this.Favorite.Text = "В избранное текущую игру";
+            this.Favorite.Text = "В избранное";
             this.OPITip.SetToolTip(this.Favorite,"Чтобы добавить приватный сервер в избранное, вставьте в поле JobId всю ссылку на приватный сервер.");
             this.Favorite.UseVisualStyleBackColor = true;
             this.Favorite.Click += new System.EventHandler(this.Favorite_Click);
@@ -687,9 +687,9 @@ namespace RBX_Alt_Manager
             // ViewUniverse
             // 
             this.ViewUniverse.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.ViewUniverse.Location = new System.Drawing.Point(413, 5);
+            this.ViewUniverse.Location = new System.Drawing.Point(394, 5);
             this.ViewUniverse.Name = "ViewUniverse";
-            this.ViewUniverse.Size = new System.Drawing.Size(75, 22);
+            this.ViewUniverse.Size = new System.Drawing.Size(94, 22);
             this.ViewUniverse.TabIndex = 4;
             this.ViewUniverse.Text = "Список игр";
             this.ViewUniverse.UseVisualStyleBackColor = true;
@@ -711,7 +711,7 @@ namespace RBX_Alt_Manager
             this.UniverseIDTB.BorderColor = System.Drawing.Color.FromArgb(((int)(((byte)(0)))), ((int)(((byte)(122)))), ((int)(((byte)(122)))), ((int)(((byte)(122)))));
             this.UniverseIDTB.Location = new System.Drawing.Point(322, 6);
             this.UniverseIDTB.Name = "UniverseIDTB";
-            this.UniverseIDTB.Size = new System.Drawing.Size(85, 20);
+            this.UniverseIDTB.Size = new System.Drawing.Size(68, 20);
             this.UniverseIDTB.TabIndex = 3;
             // 
             // PlaceIDUniTB
@@ -737,7 +737,7 @@ namespace RBX_Alt_Manager
             this.GetUniverseID.Name = "GetUniverseID";
             this.GetUniverseID.Size = new System.Drawing.Size(92, 22);
             this.GetUniverseID.TabIndex = 2;
-            this.GetUniverseID.Text = "Получить ID вселенной";
+            this.GetUniverseID.Text = "ID вселенной";
             this.GetUniverseID.UseVisualStyleBackColor = true;
             this.GetUniverseID.Click += new System.EventHandler(this.GetUniverseID_Click);
             // 
@@ -769,9 +769,9 @@ namespace RBX_Alt_Manager
             // WearCustomButton
             // 
             this.WearCustomButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.WearCustomButton.Location = new System.Drawing.Point(407, 3);
+            this.WearCustomButton.Location = new System.Drawing.Point(330, 3);
             this.WearCustomButton.Name = "WearCustomButton";
-            this.WearCustomButton.Size = new System.Drawing.Size(81, 22);
+            this.WearCustomButton.Size = new System.Drawing.Size(158, 22);
             this.WearCustomButton.TabIndex = 7;
             this.WearCustomButton.Text = "Надеть выбранный";
             this.WearCustomButton.UseVisualStyleBackColor = true;
@@ -798,7 +798,7 @@ namespace RBX_Alt_Manager
             // 
             this.ViewOutfits.Location = new System.Drawing.Point(178, 3);
             this.ViewOutfits.Name = "ViewOutfits";
-            this.ViewOutfits.Size = new System.Drawing.Size(81, 22);
+            this.ViewOutfits.Size = new System.Drawing.Size(140, 22);
             this.ViewOutfits.TabIndex = 6;
             this.ViewOutfits.Text = "Список нарядов";
             this.ViewOutfits.UseVisualStyleBackColor = true;
