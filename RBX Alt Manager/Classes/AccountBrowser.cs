@@ -191,7 +191,9 @@ namespace RBX_Alt_Manager.Classes
                 Headless = false,
                 DefaultViewport = null,
                 Args = Args.ToArray(),
-                AcceptInsecureCerts = true,
+                // AcceptInsecureCerts тянет --ignore-certificate-errors: служебный флаг отладки,
+                // у roblox.com сертификат настоящий, нам он ничего не даёт, а браузер выделяет.
+                AcceptInsecureCerts = false,
                 // Persistent, per-slot profile (8 rotating slots): PerimeterX/Cloudflare trust cookies and
                 // localStorage survive restarts, so the (IP, profile) pair builds reputation and gets
                 // challenged less often. Stale Roblox sessions are cleared in LoginTask before the
@@ -204,6 +206,19 @@ namespace RBX_Alt_Manager.Classes
                 IgnoreDefaultArgs = true,
                 IgnoredDefaultArgs = new[] { "--enable-automation" }
             };
+
+            // Отпечаток снимаем настоящий, а не «стелс». Замерен на этой машине (harness/fp_probe.exe):
+            // чистый запуск установленного Chrome 157.0.8103.79 даёт navigator.webdriver=false с
+            // нативным геттером, 5 настоящих плагинов, languages ru-RU/ru/en-US/en, GPU-рендерер
+            // ANGLE (NVIDIA RTX 2060 SUPER), UA-CH 157.0.8103.79 согласно UA. StealthPlugin же со
+            // значениями по умолчанию перезаписывает всё это приближениями 2021 года: languages ->
+            // en-US/en (а Accept-Language остаётся русский - расхождение заголовка и DOM),
+            // hardwareConcurrency -> 4 (реально 12), WebGL-рендерер -> «Intel Iris OpenGL Engine»
+            // (реально NVIDIA), плюс добавляет chrome.runtime/chrome.csi/chrome.loadTimes, которых в
+            // настоящем браузере без расширений нет, и оборачивает нативные свойства в Proxy. Все
+            // этих заплаток - обход.Headless-Chrome, которого мы не используемся: окно настоящее,
+            // браузер настоящий. Роблоксу хватает противоречий между полями отпечатка.
+            bool Stealth = AccountManager.General.Exists("StealthPlugin") && AccountManager.General.Get<bool>("StealthPlugin");
 
             // Какой движок поднимать. По живым фактам: раньше RAM всегда брал скачанный
             // PuppeteerSharp-овский Chrome for Testing (в %LOCALAPPDATA%\PuppeteerSharp\Chrome
@@ -263,7 +278,9 @@ namespace RBX_Alt_Manager.Classes
 
                     try
                     {
-                        B = (Browser)await new PuppeteerExtra().Use(new StealthPlugin()).LaunchAsync(Options);
+                        B = Stealth
+                            ? (Browser)await new PuppeteerExtra().Use(new StealthPlugin()).LaunchAsync(Options)
+                            : (Browser)await Puppeteer.LaunchAsync(Options);
 
                         // Заодно проверяем, что CDP живой: если бы движок не говорил с
                         // PuppeteerSharp, узнали бы об этом только через минуту таймаутов.
@@ -390,13 +407,12 @@ namespace RBX_Alt_Manager.Classes
 
         public async Task Login(string Username = "", string Password = "", string[] Arguments = null)
         {
-            // Сначала пробуем войти чистым HTTP — порт способа из RobloxKeeper, где он работает.
-            // Страница логина с «Verify you are human» при этом вообще не открывается: Роблокс
-            // отвечает доказательством работы на тот же самый POST /v2/login, и его считается
-            // здесь, за секунды. Браузер включаем только если HTTP не дотянул — двухшаговая
-            // проверка, непривычный тип челленджа, сетевая ошибка.
+            // Основной путь — браузер, настоящий окно и настоящий клик. HTTP-вход (порт способа из
+            // RobloxKeeper) оставлен опцией в RAMSettings.ini: HttpLogin=true. Он отвечает на тот же
+            // POST /v2/login без страницы «Verify you are human», но ни одного входа ним ещё не
+            // проверялось на живом аккаунте, поэтому по умолчанию он выключен.
             if (!string.IsNullOrEmpty(Username) && !string.IsNullOrEmpty(Password) &&
-                (!AccountManager.General.Exists("HttpLogin") || AccountManager.General.Get<bool>("HttpLogin")) &&
+                AccountManager.General.Exists("HttpLogin") && AccountManager.General.Get<bool>("HttpLogin") &&
                 await LoginOverHttp(Username, Password)) return;
 
             await LaunchBrowser("https://roblox.com/login", Arguments: Arguments, PostNavigation: async (page) => await LoginTask(page, Username, Password));
@@ -1308,7 +1324,7 @@ namespace RBX_Alt_Manager.Classes
                 id: best.id || '',
                 text: norm(best.tagName === 'INPUT' ? (best.value || '') : (best.innerText || best.textContent || '')).slice(0, 40),
                 buttons: info.join(' / ')
-            };
+            });
         }";
 
         private async Task<bool> SubmitLoginAsync(Page page)
@@ -1357,6 +1373,32 @@ namespace RBX_Alt_Manager.Classes
 
         private bool PageDumped = false;
 
+        // Инвентарь страницы логина: поля, кнопки, заголовок, адрес. Строкой и в отдельную
+        // константу по той же причине, что и пикер кнопки: ответ из страницы всегда читаем сами.
+        private const string PageDumpJs = @"() => {
+            const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 46);
+            const pick = (e) => ({
+                tag: e.tagName.toLowerCase(),
+                id: e.id || '',
+                name: e.getAttribute('name') || '',
+                type: e.getAttribute('type') || '',
+                ph: norm(e.getAttribute('placeholder')),
+                aria: norm(e.getAttribute('aria-label')),
+                cls: norm(e.className).slice(0, 50),
+                shown: e.getBoundingClientRect().width > 4 && e.getBoundingClientRect().height > 4,
+            });
+            const out = { url: location.href, title: document.title, inputs: [], buttons: [] };
+            for (const e of document.querySelectorAll('input, textarea, [contenteditable=true]'))
+                if (out.inputs.length < 10) out.inputs.push(pick(e));
+            for (const e of document.querySelectorAll('button, [role=button], input[type=submit], a[href]')) {
+                if (out.buttons.length >= 10) break;
+                const p = pick(e);
+                p.text = norm(e.innerText || e.value);
+                out.buttons.push(p);
+            }
+            return JSON.stringify(out);
+        }";
+
         /// <summary>
         /// Что на странице логина на самом деле: поля, кнопки, заголовок, адрес. Разметка
         /// страницы у Роблокса меняется чаще, чем наши селекторы, и гадать по логу «поле не
@@ -1371,29 +1413,7 @@ namespace RBX_Alt_Manager.Classes
 
             try
             {
-                string Dump = await page.EvaluateFunctionAsync<string>(@"() => {
-                    const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().slice(0, 46);
-                    const pick = (e) => ({
-                        tag: e.tagName.toLowerCase(),
-                        id: e.id || '',
-                        name: e.getAttribute('name') || '',
-                        type: e.getAttribute('type') || '',
-                        ph: norm(e.getAttribute('placeholder')),
-                        aria: norm(e.getAttribute('aria-label')),
-                        cls: norm(e.className).slice(0, 50),
-                        shown: e.getBoundingClientRect().width > 4 && e.getBoundingClientRect().height > 4,
-                    });
-                    const out = { url: location.href, title: document.title, inputs: [], buttons: [] };
-                    for (const e of document.querySelectorAll('input, textarea, [contenteditable=true]'))
-                        if (out.inputs.length < 10) out.inputs.push(pick(e));
-                    for (const e of document.querySelectorAll('button, [role=button], input[type=submit], a[href]'))
-                        if (out.buttons.length < 10) {
-                            const p = pick(e);
-                            p.text = norm(e.innerText || e.value);
-                            out.buttons.push(p);
-                        }
-                    return JSON.stringify(out);
-                }");
+                string Dump = await page.EvaluateFunctionAsync<string>(PageDumpJs);
 
                 if (string.IsNullOrEmpty(Dump)) return;
 
