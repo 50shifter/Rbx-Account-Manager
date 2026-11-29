@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -8,56 +8,66 @@ using BrightIdeasSoftware;
 namespace RBX_Alt_Manager.Classes
 {
     /// <summary>
-    /// Порядок, сворачивание и перетаскивание групп внутри списка аккаунтов.
+    /// Порядок групп и их свёрнутость в списке аккаунтов.
     ///
-    /// ObjectListView 2.9 умеет сортировать группы только по OLVGroup.SortValue, и переноса
-    /// группы за заголовок у него нет вообще (SimpleDropSink не знает про группы: у
-    /// OlvDropEventArgs нет цели-группы). Поэтому:
+    /// Свёрнутость. Заголовок группы и его кнопка «[-]/[+]» — дело управляющего контрола: он
+    /// сворачивает мгновенно и сам переклеивает прокрутку. Наша роль — записать результат в
+    /// GroupStore (событие GroupStateChanged) и восстановить его при следующей перестройке
+    /// групп (GroupFormatter), а также вернуть экран туда, где человек работал, потому что
+    /// контрол при этом уезжает наверх. Сами мы состояние группы не меняем ничем: ни
+    /// перестройкой ради одной группы, ни LVM_SETGROUPINFO — три захода подряд именно эти
+    /// попытки и заканчивались тем, что сворачивание переставало работать.
     ///
-    ///  • порядок групп отдаётся нашему компареру через BeforeCreatingGroups, а ранг и
-    ///    свёрнутое состояние кладутся в GroupFormatter; ранг позже нельзя — группы к тому
-    ///    моменту уже отсортированы (проверено отдельным харнессом: AfterCreatingGroups
-    ///    приходит ПОСЛЕ сортировки, и проставленный там SortValue/Collapsed игнорируется),
-    ///    иначе любое BuildGroups() разворачивало бы всё обратно;
-    ///  • перетаскивание заголовка сделано на «мышиных» событиях контрола, а не через
-    ///    DoDragDrop: у контрола уже висит SimpleDropSink и свой DragSource для строк, и
-    ///    внешний DragDrop с нашим форматом только запутал бы их.
+    /// Порядок. ObjectListView 2.9 сортирует группы только по OLVGroup.SortValue, поэтому ранг
+    /// кладётся в GroupFormatter (он вызывается до сортировки; AfterCreatingGroups приходит
+    /// после — проверено отдельным харнессом), а компарер — в GroupingParameters в
+    /// BeforeCreatingGroups. Перенос группы за заголовок сделан на мышиных событиях списка:
+    /// нажатие, за которым прошло больше DragSize, — перенос; нажатие без движения — обычный
+    /// клик, и он принадлежит контролу.
     ///
-    /// Заголовок группы ищем нативным LVM_GETGROUPRECT (см. GaplessListView). Если управляющий
-    /// контрол отказал (old-style группировка без тем Windows), перетаскивание просто
-    /// недоступно — остаются пункты меню «выше/ниже».
+    /// Имена вместо объектов. На клике нам нужно только имя группы, и мы берём его из словаря
+    /// списка (см. GaplessListView.NoteNativeGroups): обращение к View.OLVGroups посреди щелчка
+    /// заставило бы ObjectListView перестроить группы заново, а это прыжок наверх и мигание
+    /// семисот строк.
     /// </summary>
     public class GroupManager
     {
         private readonly GaplessListView View;
         private readonly ContextMenuStrip Strip;
 
-        // Перетаскивание заголовка
-        private string PendingDragGroup;
-        private Point DownLocation;
-        private bool Dragging;
-        private int DropIndex = -1;
-
-        // Порядок на время одной перестройки групп
+        /// <summary>Ранг и численность групп на время одной перестройки.</summary>
         private Dictionary<string, int> Ranks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         private Dictionary<string, int> Counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
-        /// Глубина «мы сами перестраиваем группы». Пока больше нуля, любые уведомления от
-        /// контрола о смене состояния группы — это эхо нашей же перестройки, а не действие
-        /// пользователя, и записывать их в журнал нельзя.
+        /// Глубина «мы сами перестраиваем группы». Пока больше нуля, всё, что контрол сообщает о
+        /// смене состояния группы, — эхо нашей перестройки, а не действие пользователя.
         /// </summary>
-        private int Suppress;
+        private int InRebuild;
+
+        // Перенос группы за заголовок
+        private string PendingDrag;
+        private Point DownAt;
+        private bool Dragging;
 
         /// <summary>
-        /// До этого момента переключение свёрнутости по клику по заголовку глушится: завершение
-        /// перетаскивания контрол видит как обычный клик по заголовку.
+        /// До этого момента переключение свёрнутости глушится: завершение переноса контрол видит
+        /// как обычный клик по заголовку, и без этой заглушки перенесённая группа разворачивалась.
         /// </summary>
-        private DateTime SuppressHeaderToggleUntil = DateTime.MinValue;
+        private DateTime IgnoreToggleUntil = DateTime.MinValue;
 
-        /// <summary>Нынешнее уведомление о группе — эхо наших действий, а не пользователя.</summary>
-        private bool Echo()
-            => Suppress > 0 || Dragging || PendingDragGroup != null || DateTime.UtcNow < SuppressHeaderToggleUntil;
+
+
+        /// <summary>
+        /// Выделение до клика по заголовку. Контрол по клику за название группы выделяет все её
+        /// аккаунты — при семистах строках это и мигание, и «у меня пропало то, что я выбрал».
+        /// Отнять у контрола это сообщение нельзя (см. GaplessListView): вместе с выделением
+        /// уезжает и сворачивание. Поэтому выделяем, а потом возвращаем выделение обратно.
+        /// </summary>
+        private List<object> SelectionBefore;
+
+        /// <summary>Заголовок группы, на котором началось нажатие левой кнопкой.</summary>
+        private string PressedHeader;
 
         public GroupManager(GaplessListView View, OLVColumn GroupColumn)
         {
@@ -66,28 +76,42 @@ namespace RBX_Alt_Manager.Classes
             Strip = new ContextMenuStrip() { Name = "GroupStrip" };
 
             if (GroupColumn != null)
-                GroupColumn.GroupFormatter = ColumnFormatter;
+                GroupColumn.GroupFormatter = ApplySettings;
 
-            View.BeforeCreatingGroups += View_BeforeCreatingGroups;
-            View.GroupStateChanged += View_GroupStateChanged;
-            View.GroupExpandingCollapsing += View_GroupExpandingCollapsing;
+            View.BeforeCreatingGroups += ReadOrder;
+            View.AfterCreatingGroups += RememberNativeIds;
+            View.GroupStateChanged += RememberCollapse;
+            View.GroupExpandingCollapsing += IgnoreOwnToggle;
 
-            View.MouseDown += View_MouseDown;
-            View.MouseMove += View_MouseMove;
-            View.MouseUp += View_MouseUp;
-            View.MouseDoubleClick += View_MouseDoubleClick;
+            View.MouseDown += PressHeader;
+            View.MouseMove += DragHeader;
+            View.MouseUp += DropHeader;
         }
 
         #region порядок групп
 
-        private static string KeyOf(OLVGroup Group)
-        {
-            if (Group?.Key is string S && !string.IsNullOrEmpty(S)) return S;
+        /// <summary>Группы, которые есть в списке, с числом аккаунтов в каждой.</summary>
+        private IEnumerable<string> CurrentGroupNames() =>
+            AccountManager.AccountsList.Where(a => !string.IsNullOrEmpty(a.Group)).Select(a => a.Group).Distinct(StringComparer.OrdinalIgnoreCase);
 
-            return Group?.Header;
+        /// <summary>
+        /// Порядок групп. берётся из нашего же порядка, а не из View.OLVGroups: тот доступ
+        /// перестраивает группы, а вызывается это из обработчика мыши.
+        /// </summary>
+        private List<string> OrderedNames()
+        {
+            List<string> Saved = GroupStore.Load()?.Order;
+
+            if (Saved != null && Saved.Count > 0) return Saved.ToList();
+
+            return GroupStore.KnownGroups(Counts.Count > 0 ? Counts.Keys : CurrentGroupNames());
         }
 
-        private void View_BeforeCreatingGroups(object sender, CreateGroupsEventArgs e)
+        /// <summary>
+        /// Перед созданием групп: считаем, что за группы есть, и говорим контролу, в каком
+        /// порядке их ставить.
+        /// </summary>
+        private void ReadOrder(object sender, CreateGroupsEventArgs e)
         {
             e.Parameters.GroupComparer = new RankedGroupComparer();
 
@@ -99,8 +123,8 @@ namespace RBX_Alt_Manager.Classes
 
             List<string> Known = GroupStore.KnownGroups(Counts.Keys);
 
-            // Порядок, который контрол сейчас показывает, запоминаем: если пользователь
-            // ещё ничего не таскал, Known пустой и группы встанут по алфавиту.
+            // Если пользователь ещё ничего не таскал, заводим порядок тем, что список показывает
+            // сейчас: иначе группы встанут по алфавиту и первый же перенос перемешает всё.
             GroupStore.SetOrderIfEmpty(Known);
 
             Ranks = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -108,7 +132,7 @@ namespace RBX_Alt_Manager.Classes
             foreach (string Name in Known)
                 Ranks[Name] = GroupStore.Rank(Name, Counts.TryGetValue(Name, out int Cn) ? Cn : 0);
 
-            // Группы, которых нет в справочнике (появились, пока шла перестройка) — в конец.
+            // Группы, которых в справочнике нет (появились, пока шла перестройка), — в конец.
             foreach (string Name in Counts.Keys)
                 if (!Ranks.ContainsKey(Name))
                     Ranks[Name] = int.MaxValue - 1000 + AlphaTail(Name);
@@ -122,17 +146,17 @@ namespace RBX_Alt_Manager.Classes
         }
 
         /// <summary>
-        /// Вызывается ObjectListView на создании каждой группы, до её сортировки и до того как
-        /// из неё сделают нативную. Единственное место, где ещё можно повлиять на порядок
-        /// (SortValue) и на свёрнутое состояние.
+        /// Вызывается ObjectListView на создании каждой группы — до её сортировки и до того, как
+        /// из неё сделают нативную. Единственное место, где ещё можно повлиять и на порядок
+        /// (SortValue), и на свёрнутое состояние.
         /// </summary>
-        private void ColumnFormatter(OLVGroup Group, GroupingParameters parms)
+        private void ApplySettings(OLVGroup Group, GroupingParameters parms)
         {
-            string Name = KeyOf(Group);
+            string Name = Group.Key as string ?? Group.Header;
 
             if (string.IsNullOrEmpty(Name)) return;
 
-            Suppress++;
+            InRebuild++;
 
             try
             {
@@ -140,96 +164,90 @@ namespace RBX_Alt_Manager.Classes
                 Group.Tag = Name;
                 Group.Collapsed = GroupStore.IsCollapsed(Name);
             }
-            finally { Suppress--; }
-        }
-
-        private void View_GroupStateChanged(object sender, GroupStateChangedEventArgs e)
-        {
-            if (Echo()) return;
-
-            string Name = KeyOf(e.Group);
-
-            if (string.IsNullOrEmpty(Name)) return;
-
-            GroupStore.SetCollapsed(Name, e.Collapsed);
+            finally { InRebuild--; }
         }
 
         /// <summary>
-        /// Клик по заголовку группы для нативного контрола означает «свернуть/развернуть»,
-        /// а перетаскивание заголовка для него — тот же клик по заголовку. Отсюда и
-        /// «перетащил группу — она развернулась». На время перетаскивания и сразу после него
-        /// такое переключение отменяем: порядок меняется, свёрнутость остаётся.
+        /// Группы созданы — запоминаем, какой нативный номер какой группе принадлежит, чтобы
+        /// дальше мышь работала только со словарём.
         /// </summary>
-        private void View_GroupExpandingCollapsing(object sender, GroupExpandingCollapsingEventArgs e)
+        private void RememberNativeIds(object sender, CreateGroupsEventArgs e) => View.NoteNativeGroups();
+
+        /// <summary>
+        /// Контрол свернул или развернул группу по клику пользователя — записываем как истину:
+        /// с этого момента сохранённое состояние и есть то, что на экране.
+        /// </summary>
+        private void RememberCollapse(object sender, GroupStateChangedEventArgs e)
         {
-            if (Echo()) e.Canceled = true;
-        }
-
-        /// <summary>Группы в том порядке, в котором их сейчас показывает список.</summary>
-        public List<string> DisplayOrder()
-        {
-            try
-            {
-                return View.OLVGroups?.Select(KeyOf).Where(n => !string.IsNullOrEmpty(n)).ToList() ?? new List<string>();
-            }
-            catch { return new List<string>(); }
-        }
-
-        private void Rebuild()
-        {
-            Suppress++;
-            View.SuspendDrawing();
-
-            try
-            {
-                // Только группы: строки переставлять не нужно, нативный контрол сам
-                // переприсваивает строки новым группам.
-                View.BuildGroups();
-            }
-            finally
-            {
-                View.ResumeDrawing();
-                Suppress--;
-            }
-        }
-
-        private void RememberAndRebuild()
-        {
-            List<string> Order = DisplayOrder();
-
-            if (Order.Count > 0) GroupStore.SetOrder(Order);
-
-            Rebuild();
-        }
-
-        public void MoveGroup(OLVGroup Group, int Delta)
-        {
-            string Name = KeyOf(Group);
+            string Name = e.Group?.Key as string ?? e.Group?.Header;
 
             if (string.IsNullOrEmpty(Name)) return;
 
-            List<string> Order = DisplayOrder();
+            if (InRebuild > 0)
+            {
+                // Эхо нашей перестройки: состояние уже записано, и экран трогать не нужно.
+                return;
+            }
 
-            if (Order.Count == 0) Order = GroupStore.KnownGroups(CurrentGroupNames());
+            GroupStore.SetCollapsed(Name, e.Collapsed);
 
-            GroupStore.Move(Name, Delta, Order);
+            // Одна строка на каждое такое событие: по ней видно, что клик по заголовку дошёл
+            // до контрола и он сам свернул группу. Если строки нет — клик до контрола не дошёл.
+            AuthDebug.Log("GROUP " + Name + " collapsed=" + e.Collapsed + " via control");
 
-            Rebuild();
+            HoldPlace();
         }
 
-        public void MoveGroupTo(string Name, int Index)
+        /// <summary>
+        /// Переключение, которое затеял контрол по кнопке «[-]/[+]», не трогаем — это и есть
+        /// штатное сворачивание. Отменяем только эхо собственных действий: перестройку групп и
+        /// завершение переноса группы, которое контрол тоже считает кликом.
+        /// </summary>
+        private void IgnoreOwnToggle(object sender, GroupExpandingCollapsingEventArgs e)
         {
-            List<string> Order = DisplayOrder();
-
-            if (Order.Count == 0) Order = GroupStore.KnownGroups(CurrentGroupNames());
-
-            GroupStore.MoveTo(Name, Index, Order);
-
-            Rebuild();
+            if (InRebuild > 0 || Dragging || DateTime.UtcNow < IgnoreToggleUntil) e.Canceled = true;
         }
 
-        public IEnumerable<string> CurrentGroupNames() =>
-            AccountManager.AccountsList.Where(a => !string.IsNullOrEmpty(a.Group)).Select(a => a.Group).Distinct(StringComparer.OrdinalIgnoreCase);
+        #region прокрутка через переключение группы контролом
+
+        /// <summary>
+        /// Вернуть список туда, где человек и работал. Якорь брали на нажатии кнопки мыши — это
+        /// заголовок группы, по которому кликнули; сам контрол при нативном переключении прокрутку
+        /// не сбрасывает, так что обычно возврат и не нужен — сдвиг выходит нулём. Нужен он там,
+        /// где список перестраивается заново (меню группы, сортировка, перенос группы).
+        /// </summary>
+        private void HoldPlace()
+        {
+            View.RestoreAnchor();
+
+            // Одна строка на каждый возврат: по ней видно, за какую группу держались и на сколько
+            // её пришлось подвинуть.
+            AuthDebug.Log("GROUP place " + View.LastAnchorNote);
+        }
+
+        #endregion
+
+        /// <summary>
+        /// Перестроить группы. Строки не переставляются — только заголовки: на сотнях аккаунтов
+        /// полная перестройка списка стоила бы секунду. Прокрутку возвращаем на то же место,
+        /// потому что перестройка групп всегда показывает начало списка.
+        /// </summary>
+        private void Rebuild()
+        {
+            View.CaptureAnchorAtTop();
+
+            InRebuild++;
+            View.SuspendDrawing();
+
+            try { View.BuildGroups(); }
+            finally
+            {
+                View.ResumeDrawing();
+                InRebuild--;
+            }
+
+            View.RestoreAnchor();
+        }
 
         public void SortBy(string Mode)
         {
@@ -237,11 +255,55 @@ namespace RBX_Alt_Manager.Classes
             Rebuild();
         }
 
+        private void MoveGroup(string Name, int Delta)
+        {
+            List<string> Order = OrderedNames();
+
+            if (Order.Count == 0) return;
+
+            // Ручной перенос имеет смысл только при ручном же порядке.
+            if (GroupStore.SortMode != "manual") GroupStore.SetSortMode("manual");
+
+            GroupStore.Move(Name, Delta, Order);
+
+            Rebuild();
+        }
+
+        private void MoveGroupTo(string Name, int Index)
+        {
+            List<string> Order = OrderedNames();
+
+            if (Order.Count == 0) return;
+
+            if (GroupStore.SortMode != "manual") GroupStore.SetSortMode("manual");
+
+            GroupStore.MoveTo(Name, Index, Order);
+
+            Rebuild();
+        }
+
         public void CollapseAll() => SetAllCollapsed(true);
 
         public void ExpandAll() => SetAllCollapsed(false);
 
-        /// <summary>Пункты управления порядком групп в главное меню («Группы…»).</summary>
+        private void SetAllCollapsed(bool Collapsed)
+        {
+            List<string> Names = OrderedNames();
+
+            if (Names.Count == 0) Names = GroupStore.KnownGroups(CurrentGroupNames());
+
+            GroupStore.SetAllCollapsed(Names, Collapsed);
+
+            Rebuild();
+        }
+
+        private void SetCollapsed(string Name, bool Collapsed)
+        {
+            GroupStore.SetCollapsed(Name, Collapsed);
+            Rebuild();
+        }
+
+        /// <summary>Пункты управления порядком групп в главном меню («Группы…»).</summary>
         public void AppendMenuItems(ToolStripMenuItem Parent)
         {
             Parent.DropDownItems.Add(new ToolStripSeparator());
@@ -284,162 +346,146 @@ namespace RBX_Alt_Manager.Classes
 
         #endregion
 
-        #region сворачивание
+        #region мышь: перенос группы и контекстное меню
 
-        private void Toggle(OLVGroup Group, bool? WantCollapsed = null)
+        private void PressHeader(object sender, MouseEventArgs e)
         {
-            if (Group == null) return;
+            PendingDrag = null;
+            Dragging = false;
 
-            bool CurrentlyCollapsed = GroupStore.IsCollapsed(KeyOf(Group));
-
-            if (WantCollapsed.HasValue && WantCollapsed.Value == CurrentlyCollapsed) return;
-
-            // Состояние ставим себе в журнал и перестраиваем группы: нативный контрол на клик
-            // по «[-» шлёт уведомление, но состояние при этом остаётся прежним (проверено
-            // отдельной прогонкой), так что полагаться на то, что он сам что-то переключит,
-            // нельзя. Перестройка — тот же путь, которым свёрнутость применяется при
-            // построении списка, и он работает.
-            GroupStore.SetCollapsed(KeyOf(Group), !CurrentlyCollapsed);
-
-            Rebuild();
-        }
-
-        private void SetAllCollapsed(bool Collapsed)
-        {
-            List<string> Names = DisplayOrder();
-
-            if (Names.Count == 0)
-                Names = GroupStore.KnownGroups(CurrentGroupNames());
-
-            GroupStore.SetAllCollapsed(Names, Collapsed);
-
-            Rebuild();
-        }
-
-        #endregion
-
-        #region мышь: перетаскивание заголовка и контекстное меню
-
-        /// <summary>Слева в заголовке группы сидит глиф «[-]/[+]» — его не трогаем.</summary>
-        private const int GlyphZone = 26;
-
-        private OLVGroup HeaderAt(Point P, out Rectangle Rect)
-        {
-            Rect = Rectangle.Empty;
-
-            OLVGroup Group = View.GroupAt(P);
-
-            if (Group == null) return null;
-
-            if (!View.TryGetGroupHeaderRect(Group, out Rect)) return Group; // геометрию не дали — всё равно считаем, что попали по заголовку
-
-            return P.X - Rect.Left >= GlyphZone ? Group : null;
-        }
-
-        private void View_MouseDown(object sender, MouseEventArgs e)
-        {
             if (!View.ShowGroups) return;
+
+            Point P = View.PointToClient(Cursor.Position);
+
+            bool OnButton;
+
+            string Group = View.GroupNameAt(P, out OnButton);
 
             if (e.Button == MouseButtons.Right)
             {
-                OLVGroup Group = HeaderAt(e.Location, out _);
+                if (Group == null) Group = GroupOfRowAt(P);
 
-                // Пометить сообщение обработанным нельзя (у EventArgs мыши нет Handled), но
-                // right-клик по заголовку группы нативный контрол ничего не делает, поэтому
-                // достаточно просто показать меню.
-                if (Group != null) ShowGroupMenu(Group, e.Location);
+                if (Group != null) ShowGroupMenu(Group, P);
 
                 return;
             }
 
-            if (e.Button != MouseButtons.Left) return;
+            if (e.Button != MouseButtons.Left || Group == null) return;
 
-            PendingDragGroup = KeyOf(HeaderAt(e.Location, out _));
-            DownLocation = e.Location;
-            Dragging = false;
+            // За что человек взялся мышью — до того, как контрол что-либо перестроил. Нужно и для
+            // стрелки сворачивания, и для переноса: и то и другое меняет список под ногами. Ловить
+            // момент «до» больше негде: события GroupExpandingCollapsing на нативное переключение
+            // ObjectListView не присылает (проверено по логу).
+            View.CaptureAnchor(P);
+
+            PressedHeader = Group;
+
+            try { SelectionBefore = View.SelectedObjects?.Cast<object>().ToList(); }
+            catch { SelectionBefore = null; }
+
+            if (OnButton)
+                // Кнопку «[-]/[+]» обслуживает контрол, и переключение его по этому нажатию мы не
+                // глушим: иначе не отзывается никто.
+                return;
+
+            PendingDrag = Group;
+            DownAt = P;
         }
 
-        private void View_MouseDoubleClick(object sender, MouseEventArgs e)
+        /// <summary>
+        /// Группа строки под курсором — по самому аккаунту, без вопросов к контролу. Нужна
+        /// для контекстного меню: правый клик по аккаунту в группе должен показывать меню этой
+        /// группы, даже если заголовок уехал за край экрана.
+        /// </summary>
+        private string GroupOfRowAt(Point P)
         {
-            if (!View.ShowGroups || e.Button != MouseButtons.Left) return;
-
-            OLVGroup Group = HeaderAt(e.Location, out _);
-
-            if (Group == null) return;
-
-            // Двойной клик по заголовку, как в проводнике, сворачивает/разворачивает группу.
-            Toggle(Group);
+            try
+            {
+                return (View.GetItemAt(P.X, P.Y) as OLVListItem)?.RowObject is Account a && !string.IsNullOrEmpty(a.Group) ? a.Group : null;
+            }
+            catch { return null; }
         }
 
-        private void View_MouseMove(object sender, MouseEventArgs e)
+        /// <summary>
+        /// Снять выделение, которое контрол устроил кликом по заголовку, если оно только в этом
+        /// и дело: на десятки строк больше прежнего. Остальное (одиночный клик по строке, штучное
+        /// выделение) не трогаем.
+        /// </summary>
+        private void UnmassSelect(List<object> Before)
         {
-            if (PendingDragGroup == null || e.Button != MouseButtons.Left) return;
+            int Now;
+
+            try { Now = View.SelectedObjects?.Count ?? 0; }
+            catch { return; }
+
+            if (Now <= Math.Max(1, Before.Count)) return;
+
+            try { View.SelectedObjects = Before; }
+            catch { }
+        }
+
+        private void DragHeader(object sender, MouseEventArgs e)
+        {
+            if (PendingDrag == null || e.Button != MouseButtons.Left) return;
 
             if (!Dragging)
             {
-                if (Math.Abs(e.X - DownLocation.X) + Math.Abs(e.Y - DownLocation.Y) < SystemInformation.DragSize.Width) return;
+                // Порог чуть крупнее системного: клик по заголовку ещё и выделяет всю группу, и
+                // дрожащая рука не должна ради четырёх пикселей переставлять группы местами.
+                int Slack = Math.Max(SystemInformation.DragSize.Width, 10);
+
+                if (Math.Abs(e.X - DownAt.X) + Math.Abs(e.Y - DownAt.Y) < Slack) return;
 
                 Dragging = true;
+
                 View.Capture = true;
                 View.Cursor = Cursors.SizeNS;
             }
-
-            DropIndex = IndexAt(e.Location);
-            View.ShowGroupDropIndicator(DropIndex);
         }
 
-        private void View_MouseUp(object sender, MouseEventArgs e)
+        private void DropHeader(object sender, MouseEventArgs e)
         {
-            if (PendingDragGroup == null) return;
+            string Name = PendingDrag;
 
-            string Name = PendingDragGroup;
-            int Index = DropIndex;
+            PendingDrag = null;
 
-            PendingDragGroup = null;
-            DropIndex = -1;
+            string Header = PressedHeader;
+            List<object> Before = SelectionBefore;
 
-            if (Dragging || Name != null)
-                // Контрол обработает отпускание как клик по заголовку чуть позже наших рук —
-                // глушим это переключение на короткое окно.
-                SuppressHeaderToggleUntil = DateTime.UtcNow.AddMilliseconds(500);
+            PressedHeader = null;
+            SelectionBefore = null;
 
-            if (Dragging)
+            if (!Dragging)
             {
-                Dragging = false;
-                View.ShowGroupDropIndicator(-1);
-                View.Capture = false;
-                View.Cursor = Cursors.Default;
+                // Обычный клик по заголовку: контрол выделил им всю группу. Возвращаем то, что
+                // было выбрано до клика.
+                if (Header != null && Before != null) UnmassSelect(Before);
 
-                if (Index >= 0) MoveGroupTo(Name, Index);
-            }
-        }
-
-        /// <summary>Позиция вставки для курсора: перед какой группой встанет перетаскиваемая.</summary>
-        private int IndexAt(Point P)
-        {
-            List<string> Order = DisplayOrder();
-
-            if (Order.Count == 0) return 0;
-
-            List<OLVGroup> Groups;
-
-            try { Groups = View.OLVGroups?.ToList() ?? new List<OLVGroup>(); }
-            catch { return -1; }
-
-            int Best = Order.Count;
-
-            for (int i = 0; i < Groups.Count && i < Order.Count; i++)
-            {
-                if (!View.TryGetGroupHeaderRect(Groups[i], out Rectangle R)) continue;
-
-                if (P.Y < R.Top + R.Height / 2)
-                {
-                    Best = i;
-                    break;
-                }
+                return;
             }
 
-            return Best;
+            Dragging = false;
+
+            View.Capture = false;
+            View.Cursor = Cursors.Default;
+
+            // Завершение переноса контрол прочитает как клик по заголовку — глушим это эхо.
+            IgnoreToggleUntil = DateTime.UtcNow.AddMilliseconds(500);
+
+            List<string> Order = OrderedNames();
+
+            if (Order.Count < 2 || string.IsNullOrEmpty(Name)) return;
+
+            string Target = View.GroupNameUnderPoint(View.PointToClient(Cursor.Position));
+
+            if (string.IsNullOrEmpty(Target)) return;
+
+            int From = Order.FindIndex(n => string.Equals(n, Name, StringComparison.OrdinalIgnoreCase));
+            int To = Order.FindIndex(n => string.Equals(Target, n, StringComparison.OrdinalIgnoreCase));
+
+            if (To < 0 || To == From) return;
+
+            MoveGroupTo(Name, To);
         }
 
         #endregion
@@ -457,24 +503,25 @@ namespace RBX_Alt_Manager.Classes
             Strip.Items.Add(MI);
         }
 
-        private void ShowGroupMenu(OLVGroup Group, Point Location)
+        private void ShowGroupMenu(string Name, Point Location)
         {
-            string Name = KeyOf(Group);
-
             if (string.IsNullOrEmpty(Name)) return;
+
+            int Count = Counts.TryGetValue(Name, out int C) ? C :
+                AccountManager.AccountsList.Count(a => string.Equals(a.Group, Name, StringComparison.OrdinalIgnoreCase));
 
             Strip.Items.Clear();
 
-            string Display = string.IsNullOrEmpty(Group.Header) ? Name : Group.Header;
-
-            Strip.Items.Add(new ToolStripLabel(Display + (Group.Items != null ? $"  ({Group.Items.Count})" : "")) { Font = new Font(Strip.Font, FontStyle.Bold) });
+            Strip.Items.Add(new ToolStripLabel(Name + "  (" + Count + ")") { Font = new Font(Strip.Font, FontStyle.Bold) });
             Strip.Items.Add(new ToolStripSeparator());
 
-            Item("↑ Выше", () => MoveGroup(Group, -1));
-            Item("↓ Ниже", () => MoveGroup(Group, 1));
+            Item("↑ Выше", () => MoveGroup(Name, -1));
+            Item("↓ Ниже", () => MoveGroup(Name, 1));
             Strip.Items.Add(new ToolStripSeparator());
 
-            Item(GroupStore.IsCollapsed(Name) ? "Развернуть группу" : "Свернуть группу", () => Toggle(Group));
+            bool IsCollapsed = GroupStore.IsCollapsed(Name);
+
+            Item(IsCollapsed ? "Развернуть группу" : "Свернуть группу", () => SetCollapsed(Name, !IsCollapsed));
             Item("Свернуть все группы", () => SetAllCollapsed(true));
             Item("Развернуть все группы", () => SetAllCollapsed(false));
             Strip.Items.Add(new ToolStripSeparator());
@@ -558,14 +605,16 @@ namespace RBX_Alt_Manager.Classes
         /// <summary>Пункт «Группы…» для главного меню: показывает, что умеют группы.</summary>
         public static void ShowHelp() =>
             MessageBox.Show(
-                "Группы в списке можно переносить и сортировать:\n\n" +
-                "• перетащите заголовок группы мышью — группа встанет туда, где нарисована синяя линия;\n" +
-                "• правый клик по заголовку — меню: выше/ниже, свернуть, переименовать, удалить,\n" +
-                "   выбрать все аккаунты группы, перенести выбранные в группу;\n" +
-                "• двойной клик по заголовку — свернуть/развернуть;\n" +
-                "• крестик «[-]/[+]» слева от заголовка работает как раньше.\n\n" +
-                "Порядок и свёрнутые группы сохраняются в GroupOrder.json и восстанавливаются при следующем запуске.\n" +
-                "Аккаунт можно перетащить в другую группу за строку, а имя группы можно поменять и через «Переместить аккаунт в…».",
+                "Группы в списке можно сворачивать, переносить и сортировать:\n\n" +
+                "• кнопка «[-]/[+]» слева от заголовка — свернуть или развернуть группу;\n" +
+                "• перетащите заголовок группы мышью — она встанет на место той, на которую вы\n" +
+                "   её опустили;\n" +
+                "• правый клик по заголовку или по аккаунту — меню: выше/ниже, свернуть,\n" +
+                "   переименовать, удалить, выбрать все аккаунты группы, перенести выбранные;\n" +
+                "• аккаунт можно бросить на заголовок другой группы — он в неё и попадёт.\n\n" +
+                "Порядок и свёрнутые группы сохраняются в GroupOrder.json и возвращаются при\n" +
+                "следующем запуске. Порядок также задаётся в меню «Группы…»: вручную, по алфавиту,\n" +
+                "по числу аккаунтов.",
                 "Группы", MessageBoxButtons.OK, MessageBoxIcon.Information);
 
         #endregion

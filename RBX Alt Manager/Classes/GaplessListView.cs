@@ -1,4 +1,5 @@
-﻿using System;
+using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -9,291 +10,67 @@ using BrightIdeasSoftware;
 namespace RBX_Alt_Manager.Classes
 {
     /// <summary>
-    /// ObjectListView без «мёртвых» пикселей между строк, с корректной работой групп.
+    /// Список аккаунтов.
     ///
-    /// Что починено по сравнению с прошлой версией:
+    /// Класс маленький нарочно. В нём есть ровно то, без чего список работает плохо:
     ///
-    /// 1) Вылет «InvalidArgument=Значение „773“ недопустимо для „index“». Прошлая версия
-    ///    брала GetItemRect(0) и GetItemRect(Items.Count - 1), чтобы понять, где начинается и
-    ///    кончается список. Но ListView.GetItemRect — это обёртка над LVM_GETITEMRECT, и она
-    ///    кидает ArgumentException, когда у строки нет прямоугольника: строка лежит внутри
-    ///    свёрнутой группы, либо управляющий счётчик строк ещё не сошёлся с Items после
-    ///    перестроения. Стоило свернуть две большие группы и кликнуть — падал WndProc, то есть
-    ///    сообщение о мыши не доходило до контрола: клик терялся, выделение и подсветка
-    ///    «залипали», и окно выглядело сломанным до перезапуска. Теперь никаких GetItemRect без
-    ///    проверки: нативный счётчик, границы, try/catch, и любой сбой означает «не трогаем
-    ///    клик», а не исключение в обработке мыши.
+    ///  • двойная буферизация — без неё сотни строк мигают при любой перестройке;
+    ///  • приостановка прорисовки на время пакетных обновлений;
+    ///  • ответ на вопрос «какая группа под курсором» — по имени, а не по объекту группы;
+    ///  • возврат прокрутки туда, где человек работал, после сворачивания группы;
+    ///  • перенос аккаунта на группу, когда строку бросили на её заголовок.
     ///
-    /// 2) Клик больше не переносится на строку, если он пришёлся в заголовок группы — раньше
-    ///    ближайшая строка могла оказаться в другой группе.
+    /// Два правила, на которых всё держится.
     ///
-    /// 3) Двойная буферизация нативного контрола (LVS_EX_DOUBLEBUFFER): без неё список из
-    ///    сотен строк при перестроении/прокрутке/разворачивании групп перерисовывается напрямую
-    ///    и мигает пустым фоном.
+    /// Первый: мышь не должна касаться ObjectListView. Его коллекция OLVGroups при обращении
+    /// достраивает группы, если сочтёт их устаревшими, а достройка — это уничтожение всех
+    /// заголовков и повторная вставка семисот строк: экран уезжает наверх посреди щелчка. Это
+    /// было видно в логе как пары служебных сообщений о группах там, где никто ничего не
+    /// перестраивал. Поэтому имена групп список запоминает сам при каждой перестройке групп
+    /// (NoteNativeGroups) и на клике оперирует только номером группы из хит-теста контрола.
     ///
-    /// 4) Хит-тест заголовков групп (LVM_GETGROUPRECT) — на нём держится перетаскивание групп
-    ///    за заголовок и контекстное меню группы.
+    /// Второй: заголовками групп распоряжается управляющий контрол. Он сворачивает мгновенно и
+    /// сам переклеивает прокрутку. Список не переписывает мышиные координаты, не трогает мышиные
+    /// сообщения, не считает полосы заголовков и не трогает LVM_SETGROUPINFO — каждая из этих
+    /// попыток кончалась тем, что сворачивание переставало работать. Одно время щелчок по
+    /// названию группы не отдавали контролу (он выделяет по нему все аккаунты группы, а их
+    /// сотни) — и в том же билде кнопка «[-]/[+]» перестала откликаться вовсе: контрол не увидел
+    /// завершения клика. Выделение теперь снимается после клика, а не вместо него.
     /// </summary>
     public class GaplessListView : ObjectListView
     {
-        #region native
+        #region прорисовка
 
         const int LVM_FIRST = 0x1000;
-        const int LVM_GETITEMCOUNT = LVM_FIRST + 4;                 // 0x1004
-        const int LVM_GETITEMRECT = LVM_FIRST + 14;                 // 0x100E
-        const int LVM_SETEXTENDEDLISTVIEWSTYLE = LVM_FIRST + 54;    // 0x1036
-        const int LVM_GETGROUPRECT = LVM_FIRST + 98;                // 0x1062
+        const int LVM_SETEXTENDEDLISTVIEWSTYLE = LVM_FIRST + 54;   // 0x1036
+        const int LVM_SCROLL = LVM_FIRST + 20;                     // 0x1014
+        const int LVM_GETGROUPRECT = LVM_FIRST + 98;               // 0x1062
 
-        const int LVS_EX_DOUBLEBUFFER = 0x000100;
-        const int LVIR_BOUNDS = 0;
-
-        // флаги для LVM_GETGROUPRECT
-        const int LVG_GROUP = 0x0001;
-        const int LVG_HEADER = 0x0002;
-        const int LVG_FOOTER = 0x0004;
-        const int LVG_FALLBACK = 0x0008;
-
+        const int LVS_EX_DOUBLEBUFFER = 0x100000;
         const int WM_SETREDRAW = 0x000B;
-        const int WM_LBUTTONDOWN = 0x0201;
-        const int WM_LBUTTONUP = 0x0202;
-        const int WM_LBUTTONDBLCLK = 0x0203;
-        const int WM_RBUTTONDOWN = 0x0204;
-        const int WM_RBUTTONUP = 0x0205;
+
+        // Тип прямоугольника группы для LVM_GETGROUPRECT: контрол берёт его из RECT.top перед
+        // вызовом и пишет результат в RECT заголовка, а не в RECT подписи.
+        const int LVGR_HEADER = 1;
+
+        // Ширина зоны стрелки сворачивания: она рисуется в правом конце строки заголовка,
+        // примерно за десять пикселей до правого края. За её пределами заголовок берут мышью,
+        // чтобы переставить группы, а не сворачивают.
+        const int CollapseButtonWidth = 26;
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, ref RECT lParam);
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct RECT
+        struct RECT
         {
             public int Left;
             public int Top;
             public int Right;
             public int Bottom;
-        }
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, ref RECT lParam);
-
-        /// <summary>Сколько строк знает нативный контрол. Может расходиться с Items.Count во время перестроения.</summary>
-        private int NativeItemCount
-        {
-            get
-            {
-                try { return IsHandleCreated ? (int)SendMessage(Handle, LVM_GETITEMCOUNT, IntPtr.Zero, IntPtr.Zero) : -1; }
-                catch { return -1; }
-            }
-        }
-
-        /// <summary>Прямоугольник строки из нативного контрола. false — если у строки его нет (свёрнутая группа и т.п.).</summary>
-        private bool TryItemRect(int Index, out Rectangle Rect)
-        {
-            Rect = Rectangle.Empty;
-
-            if (Index < 0 || !IsHandleCreated) return false;
-
-            int Count = NativeItemCount;
-
-            if (Count > 0 && Index >= Count) return false;
-
-            RECT R = new RECT();
-
-            try
-            {
-                if ((long)SendMessage(Handle, LVM_GETITEMRECT, (IntPtr)Index, ref R) == 0) return false;
-            }
-            catch { return false; }
-
-            if (R.Right <= R.Left || R.Bottom <= R.Top) return false;
-
-            Rect = new Rectangle(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top);
-
-            return true;
-        }
-
-        /// <summary>
-        /// Прямоугольник группы целиком (заголовок и её строки) в координатах контрола.
-        ///
-        /// Проверено на этой сборке comctl32: флаги нужно класть в RECT.Left, а не в HIWORD
-        /// wParam — с флагами в HIWORD LVM_GETGROUPRECT возвращает FALSE для всех групп.
-        /// Номер группы берётся из OLVGroup.GroupId: у ListViewGroup.Id те же группы приходят
-        /// в другом порядке, и по нему получается чужой прямоугольник.
-        /// </summary>
-        public bool TryGetGroupBounds(OLVGroup Group, out Rectangle Rect)
-        {
-            Rect = Rectangle.Empty;
-
-            if (Group == null || !IsHandleCreated || !ShowGroups) return false;
-
-            RECT R = new RECT();
-            R.Left = LVG_GROUP;
-
-            try
-            {
-                if ((long)SendMessage(Handle, LVM_GETGROUPRECT, (IntPtr)Group.GroupId, ref R) == 0) return false;
-            }
-            catch { return false; }
-
-            if (R.Bottom <= R.Top) return false;
-
-            Rect = new Rectangle(R.Left, R.Top, R.Right - R.Left, R.Bottom - R.Top);
-
-            return true;
-        }
-
-        /// <summary>
-        /// Полоса заголовка группы: от верха прямоугольника группы до верха её первой видимой
-        /// строки. Если видимых строк нет (группа свёрнута) — до верха следующей группы.
-        ///
-        /// LVG_HEADER тут не подходит: на этой версии контрола он отдаёт тот же прямоугольник,
-        /// что и LVG_GROUP, и «заголовком» оказалась бы вся группа вместе со строками — промах
-        /// по строке засчитывался бы как попадание по заголовку.
-        /// </summary>
-        public bool TryGetGroupHeaderRect(OLVGroup Group, out Rectangle Rect)
-        {
-            Rect = Rectangle.Empty;
-
-            foreach (KeyValuePair<OLVGroup, Rectangle> Band in GroupHeaderBands())
-                if (ReferenceEquals(Band.Key, Group)) { Rect = Band.Value; return true; }
-
-            return false;
-        }
-
-        /// <summary>
-        /// Полосы заголовков всех групп в порядке их отображения. Пустой список, если нативных
-        /// групп нет (old-style grouping: выключенные визуальные стили) — тогда групповой
-        /// хит-тест просто не работает.
-        /// </summary>
-        public List<KeyValuePair<OLVGroup, Rectangle>> GroupHeaderBands()
-        {
-            List<KeyValuePair<OLVGroup, Rectangle>> Bands = new List<KeyValuePair<OLVGroup, Rectangle>>();
-
-            if (!IsHandleCreated || !ShowGroups) return Bands;
-
-            List<OLVGroup> Groups = SafeGroups();
-
-            if (Groups.Count == 0) return Bands;
-
-            List<Rectangle> Boxes = new List<Rectangle>(Groups.Count);
-
-            foreach (OLVGroup Group in Groups)
-            {
-                if (!TryGetGroupBounds(Group, out Rectangle Box)) return new List<KeyValuePair<OLVGroup, Rectangle>>();
-
-                Boxes.Add(Box);
-            }
-
-            List<int> RowTops = VisibleRowTops();
-
-            for (int i = 0; i < Groups.Count; i++)
-            {
-                Rectangle Box = Boxes[i];
-
-                // Координаты групп приходят в координатах содержимого (с прокруткой), поэтому
-                // «низ» для последней группы — низ её же прямоугольника, а не ClientSize.
-                int Next = i + 1 < Groups.Count ? Boxes[i + 1].Top : Box.Bottom;
-
-                // верхняя строка, попавшая в коробку этой группы
-                int First = -1;
-
-                foreach (int Top in RowTops)
-                {
-                    if (Top < Box.Top) continue;
-                    if (Top >= Next) break;
-
-                    First = Top;
-                    break;
-                }
-
-                int BandBottom = First > Box.Top ? First : Next;
-
-                if (BandBottom <= Box.Top) BandBottom = Box.Bottom;
-
-                if (BandBottom > Box.Top)
-                    Bands.Add(new KeyValuePair<OLVGroup, Rectangle>(Groups[i], new Rectangle(Box.Left, Box.Top, Box.Width, BandBottom - Box.Top)));
-            }
-
-            return Bands;
-        }
-
-        const int LVM_GETTOPINDEX = LVM_FIRST + 37;                 // 0x1025
-        const int LVM_GETBOTTOMINDEX = LVM_FIRST + 35;              // 0x1023
-
-        /// <summary>
-        /// Верхняя координата каждой видимой строки, по возрастанию.
-        ///
-        /// Перебираются только строки в окне прокрутки (LVM_GETTOPINDEX..LVM_GETBOTTOMINDEX),
-        /// а не весь список: на 700 строках полный обход — это 700 SendMessage внутрь
-        /// перерисовки на каждое движение мыши, и на середине перестройки групп такой вызов
-        /// уже подвешивал контрол.
-        /// </summary>
-        private List<int> VisibleRowTops()
-        {
-            List<int> Tops = new List<int>();
-
-            if (!IsHandleCreated) return Tops;
-
-            int Count = NativeItemCount;
-
-            if (Count <= 0) return Tops;
-
-            int First, Last;
-
-            try
-            {
-                First = (int)SendMessage(Handle, LVM_GETTOPINDEX, IntPtr.Zero, IntPtr.Zero);
-                Last = (int)SendMessage(Handle, LVM_GETBOTTOMINDEX, IntPtr.Zero, IntPtr.Zero);
-            }
-            catch { return Tops; }
-
-            if (First < 0) First = 0;
-            if (Last < First) Last = First;
-
-            if (Last >= Count) Last = Count - 1;
-
-            // на случай дикой прокрутки: не больше сотни строк за один проход
-            if (Last - First > 100) Last = First + 100;
-
-            for (int i = First; i <= Last; i++)
-                if (TryItemRect(i, out Rectangle R)) Tops.Add(R.Top);
-
-            Tops.Sort();
-
-            return Tops;
-        }
-
-        /// <summary>Группа, чей заголовок лежит под точкой (координаты контрола), либо null.</summary>
-        public OLVGroup GroupAt(Point Point)
-        {
-            if (!ShowGroups) return null;
-
-            foreach (KeyValuePair<OLVGroup, Rectangle> Band in GroupHeaderBands())
-                if (Band.Value.Contains(Point)) return Band.Key;
-
-            return null;
-        }
-
-        private List<OLVGroup> SafeGroups()
-        {
-            try
-            {
-                return new List<OLVGroup>(OLVGroups ?? Array.Empty<OLVGroup>());
-            }
-            catch { return new List<OLVGroup>(); }
-        }
-
-        #endregion
-
-        const int MaxNudge = 3; // сколько пикселей ищем ближайшую строку (покрывает щели до 3 px)
-
-        public GaplessListView()
-        {
-            // DoubleBuffered без UserPaint: родной ListView продолжает рисовать сам, но
-            // перерисовка идёт в буфер. Плюс нативный флаг — он убирает мигание при прокрутке
-            // и при разворачивании групп, когда контрол сам блитует строки.
-            DoubleBuffered = true;
-
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -307,324 +84,410 @@ namespace RBX_Alt_Manager.Classes
             catch { }
         }
 
-        #region бросок строк на заголовок группы
+        /// <summary>Глубина приостановки прорисовки — вложенные вызовы должны сходиться в ноль.</summary>
+        int SuspendDepth;
 
-        /// <summary>Идёт ли внутренний перенос строк этого списка (а не перетаскивание куки извне).</summary>
-        private bool InternalItemDrag;
+        public void SuspendDrawing()
+        {
+            if (!IsHandleCreated) return;
 
-        private OLVGroup GroupDropTarget;
-        private Rectangle GroupDropRect;
+            if (SuspendDepth++ > 0) return;
 
-        /// <summary>Аккаунты бросили на заголовок группы — нужно назначить им эту группу.</summary>
+            try { SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero); }
+            catch { SuspendDepth = 0; }
+        }
+
+        public void ResumeDrawing()
+        {
+            if (SuspendDepth == 0) return;
+
+            if (--SuspendDepth > 0) return;
+
+            if (!IsHandleCreated) return;
+
+            try { SendMessage(Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero); }
+            catch { }
+
+            Invalidate();
+        }
+
+        #endregion
+
+        #region какая группа под курсором
+
+        /*
+         * Имена групп по их нативным номерам. Строится один раз на перестройку групп и больше
+         * ничего не трогает: на клике нужно лишь узнать, чей заголовок под курсором, и делать мы
+         * это по словарю, а не через OLVGroups — обращение к той перестраивает группы заново.
+         */
+        readonly Dictionary<int, string> NativeNames = new Dictionary<int, string>(16);
+
+        /// <summary>Запомнить, какой нативный номер какой группе принадлежит.</summary>
+        public void NoteNativeGroups()
+        {
+            Dictionary<int, string> Fresh = new Dictionary<int, string>(16);
+
+            try
+            {
+                foreach (OLVGroup Group in OLVGroups)
+                {
+                    string Name = Group.Key as string ?? Group.Header;
+
+                    if (string.IsNullOrEmpty(Name)) continue;
+
+                    Fresh[Group.GroupId] = Name;
+                }
+            }
+            catch { return; }
+
+            NativeNames.Clear();
+
+            foreach (KeyValuePair<int, string> Pair in Fresh) NativeNames[Pair.Key] = Pair.Value;
+        }
+
+        /// <summary>
+        /// Имя группы, чей заголовок (вместе со стрелкой сворачивания) под точкой; отдельно —
+        /// была ли это именно стрелка. Полосу заголовка считаем сами по LVM_GETGROUPRECT:
+        /// на этой сборке comctl32 флаги LVHT_EX_GROUP_* в ответе на LVM_SUBITEMHITTEST не
+        /// возвращает вообще (заголовок отдаётся как LVHT_NOWHERE), а прямоугольник заголовка
+        /// группы контрол отвечает точно — им же рисуется стрелка.
+        /// </summary>
+        public string GroupNameAt(Point P, out bool OnCollapseButton)
+        {
+            OnCollapseButton = false;
+
+            int Id;
+            RECT Band;
+
+            if (!HeaderBandAt(P, out Id, out Band)) return null;
+
+            OnCollapseButton = P.X >= Band.Right - CollapseButtonWidth;
+
+            return NameOf(Id);
+        }
+
+        /// <summary>
+        /// Полоса заголовка группы, в которую попала точка: нативный номер группы и сам
+        /// прямоугольник. Ложь — если точка не на заголовке.
+        /// </summary>
+        bool HeaderBandAt(Point P, out int NativeId, out RECT Band)
+        {
+            NativeId = -1;
+            Band = default(RECT);
+
+            if (!IsHandleCreated || P.Y < 0 || P.Y >= ClientSize.Height) return false;
+
+            foreach (int Id in NativeNames.Keys)
+            {
+                RECT R;
+
+                if (!GroupHeaderRect(Id, out R)) continue;
+
+                if (P.Y < R.Top || P.Y >= R.Bottom || P.X < R.Left || P.X >= R.Right) continue;
+
+                NativeId = Id;
+                Band = R;
+
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Группа, к которой относится точка: её заголовок или любая её строка. Нужна, чтобы
+        /// перенести группу туда, куда её тащат.
+        /// </summary>
+        public string GroupNameUnderPoint(Point P)
+        {
+            bool _;
+
+            string Header = GroupNameAt(P, out _);
+
+            if (Header != null) return Header;
+
+            // Строка под точкой — группу берём у самого аккаунта, а не выпрашивая номер строки у
+            // контрола: в виртуальном списке с группами эти номера порядку на экране не равны.
+            try
+            {
+                return (GetItemAt(P.X, P.Y) as OLVListItem)?.RowObject is Account a && !string.IsNullOrEmpty(a.Group) ? a.Group : null;
+            }
+            catch { return null; }
+        }
+
+        string NameOf(int NativeId)
+        {
+            string Name;
+
+            return NativeNames.TryGetValue(NativeId, out Name) ? Name : null;
+        }
+
+        #endregion
+
+        #region прокрутка
+
+        /*
+         * Разворачивание группы не должно уносить список наверх: пользователь кликнул по заголовку,
+         * который видел, там же всё и должно остаться.
+         *
+         * Нативное переключение — клик по стрелке в правом конце заголовка — прокрутку не сбрасывает:
+         * заголовок стоит там же, а список под него укорачивается (заголовок до и после: 304..325,
+         * харнесс harness/arrow_probe2.cs). Наверх список бросал не контрол, а наш собственный
+         * hit-test: под номером, который считался LVM_SUBITEMHITTEST, прятался LVM_ENSUREVISIBLE, и
+         * он на каждом нажатии кнопки мыши показывал нулевую строку списка.
+         *
+         * А вот перестройка групп (BuildGroups) действительно бросает список в начало. На этот
+         * случай — якорь: верхняя видимая строка и её верх в пикселях, возврат тем же пиксельным
+         * сдвигом. Оценкой «сколько строк скрылось, на столько и прокрутим» пользоваться нельзя:
+         * над группами стоят их заголовки, и накопленная ошибка такой оценки видна сразу.
+         */
+
+        /// <summary>Прямоугольник одной лишь полосы заголовка группы по её нативному номеру.</summary>
+        bool GroupHeaderRect(int NativeId, out RECT R)
+        {
+            R = default(RECT);
+
+            if (!IsHandleCreated) return false;
+
+            RECT T = new RECT { Top = LVGR_HEADER };
+
+            try { if ((int)SendMessage(Handle, LVM_GETGROUPRECT, (IntPtr)NativeId, ref T) == 0) return false; }
+            catch { return false; }
+
+            R = T;
+
+            return true;
+        }
+
+        /// <summary>
+        /// Провернуть список на дельту в пикселях. LVM_SCROLL понимает именно пиксели прокрутки,
+        /// а не строки (высота строки 18, полоса заголовка группы 21 — проверено харнессом).
+        /// </summary>
+        public void ScrollBy(int Delta)
+        {
+            if (Delta == 0 || !IsHandleCreated) return;
+
+            try { SendMessage(Handle, LVM_SCROLL, IntPtr.Zero, (IntPtr)Delta); }
+            catch { }
+        }
+
+        /*
+         * Якорь — полоса заголовка группы, у которой держим экран: её имя и её верх в пикселях.
+         * Замер до действия, возврат сразу после — пиксельным сдвигом LVM_SCROLL, чтобы та же
+         * полоса встала там же.
+         *
+         * Заголовок группы выбран якорем не из экономии: в этом контроле (виртуальный список с
+         * группами) номер строки, которым отвечают LVM_SUBITEMHITTEST и LVM_GETITEMRECT, не совпадает
+         * с порядком на экране и плывёт после перестройки групп — на строку опереться нельзя (замер
+         * харнессом harness/rebuild_map.cs: строка под верхом окна до перестройки — номер 1, после —
+         * номер 66 при том же виде). Прямоугольник заголовка группы при этом отвечает точный и
+         * монотонный, а имя группы переживает перестройку: после BuildGroups берём её новый номер.
+         *
+         * Для клика по стрелке сворачивания возврат обычно и не нужен — нативное переключение
+         * оставляет заголовок на месте (харнесс harness/arrow_probe2.cs), дельта выходит нулём.
+         * Работает он на перестройке групп: BuildGroups бросает список в начало, а меню свернуть
+         * группу, сортировка и перенос группы проходят именно через неё.
+         */
+
+        string AnchorGroupName;
+        int AnchorTop;
+
+        /// <summary>
+        /// Запомнить группу под точкой — вызывается на нажатии кнопки мыши. Если под точкой не
+        /// заголовок, держимся за ту группу, чей заголовок ближе всех к верху окна.
+        /// </summary>
+        public void CaptureAnchor(Point P)
+        {
+            int Id;
+            RECT Band;
+
+            if (HeaderBandAt(P, out Id, out Band))
+            {
+                AnchorGroupName = NameOf(Id);
+                AnchorTop = Band.Top;
+
+                return;
+            }
+
+            CaptureAnchorAtTop();
+        }
+
+        /// <summary>
+        /// Запомнить группу у верха окна — для перестройки групп, где курсор ни при чём. Берётся
+        /// заголовок, который переехал верх окна (его верх <= 0), а если все заголовки ниже —
+        /// ближайший сверху: список под таким заголовком и есть то, на сейчас смотрят.
+        /// </summary>
+        public void CaptureAnchorAtTop()
+        {
+            AnchorGroupName = null;
+            AnchorTop = 0;
+
+            string Best = null;
+            int BestTop = 0;
+
+            // Сначала ищем заголовок, переехавший верх окна (самый нижний из них); если таких
+            // нет — самый верхний из оставшихся.
+            bool Crossed = false;
+
+            foreach (int Id in NativeNames.Keys)
+            {
+                RECT R;
+
+                if (!GroupHeaderRect(Id, out R)) continue;
+
+                if (R.Top <= 0)
+                {
+                    if (!Crossed || R.Top > BestTop)
+                    {
+                        Crossed = true;
+                        Best = NameOf(Id);
+                        BestTop = R.Top;
+                    }
+                }
+                else if (!Crossed && (Best == null || R.Top < BestTop))
+                {
+                    Best = NameOf(Id);
+                    BestTop = R.Top;
+                }
+            }
+
+            if (Best == null) return;
+
+            AnchorGroupName = Best;
+            AnchorTop = BestTop;
+        }
+
+        /// <summary>
+        /// Что последний возврат якоря собирался сделать — для одной строки в логе. Другого
+        /// способа увидеть прокрутку, не дёргая пользователя, нет.
+        /// </summary>
+        public string LastAnchorNote = "";
+
+        /// <summary>
+        /// Поставить запомненную полосу заголовка туда, где она была. False — если якоря не было
+        /// (тогда прокрутку не трогали).
+        /// </summary>
+        public bool RestoreAnchor()
+        {
+            string Name = AnchorGroupName;
+            int Was = AnchorTop;
+
+            AnchorGroupName = null;
+            AnchorTop = 0;
+
+            if (string.IsNullOrEmpty(Name)) { LastAnchorNote = "якоря не было"; return false; }
+
+            int Id = NativeIdOfName(Name);
+
+            // группы с таким именем больше нет — куда встало, туда и встало
+            if (Id < 0) { LastAnchorNote = Name + ": группы больше нет"; return true; }
+
+            RECT R;
+
+            if (!GroupHeaderRect(Id, out R)) { LastAnchorNote = Name + ": прямоугольника заголовка нет"; return true; }
+
+            // LVM_SCROLL с положительным приращением крутит вниз, то есть уменьшает верхи; значит
+            // нужно «где элемент сейчас» минус «где он должен быть».
+            int Delta = R.Top - Was;
+
+            LastAnchorNote = Name + ": ждал " + Was + ", застал " + R.Top + ", сдвинули на " + Delta;
+
+            ScrollBy(Delta);
+
+            return true;
+        }
+
+        /// <summary>Нативный номер группы по её имени; -1, если такой группы в списке нет.</summary>
+        int NativeIdOfName(string Name)
+        {
+            foreach (KeyValuePair<int, string> Pair in NativeNames)
+                if (string.Equals(Pair.Value, Name, StringComparison.OrdinalIgnoreCase)) return Pair.Key;
+
+            return -1;
+        }
+
+        #endregion
+
+        #region строку бросили на заголовок группы
+
+        /// <summary>Аккаунты бросили на заголовок группы — надо назначить им эту группу.</summary>
         public event EventHandler<GroupDropEventArgs> ObjectsDroppedOnGroup;
 
-        protected override void OnItemDrag(ItemDragEventArgs e)
-        {
-            InternalItemDrag = true;
-
-            base.OnItemDrag(e);
-        }
-
-        protected override void OnDragEnter(DragEventArgs e)
-        {
-            base.OnDragEnter(e);
-
-            TrackGroupDrop(e);
-        }
+        string DropTargetGroup;
 
         protected override void OnDragOver(DragEventArgs e)
         {
             base.OnDragOver(e);
 
-            if (TrackGroupDrop(e) != null && e.Effect == DragDropEffects.None)
-                e.Effect = DragDropEffects.Move;
+            bool OnButton;
+
+            DropTargetGroup = GroupNameAt(PointToClient(new Point(e.X, e.Y)), out OnButton);
         }
 
         protected override void OnDragLeave(EventArgs e)
         {
-            ClearGroupDrop();
-            InternalItemDrag = false;
+            DropTargetGroup = null;
 
             base.OnDragLeave(e);
         }
 
         protected override void OnDragDrop(DragEventArgs e)
         {
-            OLVGroup Target = TrackGroupDrop(e);
+            string Target = DropTargetGroup;
 
-            if (Target != null && InternalItemDrag)
+            DropTargetGroup = null;
+
+            IEnumerable<object> Dropped = Target == null ? null : DraggedModels(e);
+
+            if (Dropped != null)
             {
-                List<object> Objects = new List<object>();
+                EventHandler<GroupDropEventArgs> Handler = ObjectsDroppedOnGroup;
 
-                try { if (SelectedObjects != null) Objects.AddRange(SelectedObjects.Cast<object>()); } catch { }
-
-                ClearGroupDrop();
-                InternalItemDrag = false;
-
-                try
+                if (Handler != null)
                 {
-                    ObjectsDroppedOnGroup?.Invoke(this, new GroupDropEventArgs(KeyOf(Target), Objects, e.Effect));
+                    Handler(this, new GroupDropEventArgs
+                    {
+                        GroupName = Target,
+                        Objects = new List<object>(Dropped),
+                        Effect = e.Effect,
+                    });
+
+                    return;
                 }
-                catch { }
-
-                return;
             }
-
-            ClearGroupDrop();
-            InternalItemDrag = false;
 
             base.OnDragDrop(e);
         }
 
-        private static string KeyOf(OLVGroup Group) => Group?.Key is string S && !string.IsNullOrEmpty(S) ? S : Group?.Header;
-
-        /// <summary>Группа под курсором во время перетаскивания; рисует подсветку её заголовка.</summary>
-        private OLVGroup TrackGroupDrop(DragEventArgs e)
+        /// <summary>
+        /// Модели, которые тащат. ObjectListView кладёт перетаскиваемые модели в данные объекта
+        /// перетаскивания как IEnumerable — берём их оттуда, а не угадываем по тексту.
+        /// </summary>
+        static IEnumerable<object> DraggedModels(DragEventArgs e)
         {
-            if (!InternalItemDrag || !ShowGroups)
+            if (e.Data == null) return null;
+
+            try
             {
-                ClearGroupDrop();
+                if (!e.Data.GetDataPresent(typeof(IEnumerable))) return null;
 
-                return null;
+                object Data = e.Data.GetData(typeof(IEnumerable));
+
+                if (Data is string) return null;
+
+                return (Data as IEnumerable)?.Cast<object>().ToList();
             }
-
-            OLVGroup Group = null;
-
-            try { Group = GroupAt(PointToClient(new Point(e.X, e.Y))); } catch { }
-
-            if (Group == null)
-            {
-                ClearGroupDrop();
-
-                return null;
-            }
-
-            if (!ReferenceEquals(Group, GroupDropTarget))
-            {
-                GroupDropTarget = Group;
-
-                if (!TryGetGroupHeaderRect(Group, out GroupDropRect)) GroupDropRect = Rectangle.Empty;
-
-                Invalidate();
-            }
-
-            return Group;
-        }
-
-        private void ClearGroupDrop()
-        {
-            if (GroupDropTarget == null) return;
-
-            GroupDropTarget = null;
-            GroupDropRect = Rectangle.Empty;
-
-            Invalidate();
+            catch { return null; }
         }
 
         #endregion
-
-        #region перерисовка по частям
-
-        private int RedrawLocks;
-
-        /// <summary>Гасит перерисовку на время массового обновления (одна отрисовка вместо сотен).</summary>
-        public void SuspendDrawing()
-        {
-            if (!IsHandleCreated) return;
-
-            if (RedrawLocks++ == 0)
-                try { SendMessage(Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero); } catch { }
-        }
-
-        public void ResumeDrawing(bool ShouldInvalidate = true)
-        {
-            if (!IsHandleCreated || RedrawLocks == 0) return;
-
-            if (--RedrawLocks == 0)
-            {
-                try { SendMessage(Handle, WM_SETREDRAW, (IntPtr)1, IntPtr.Zero); } catch { }
-
-                if (ShouldInvalidate) Invalidate();
-            }
-        }
-
-        /// <summary>
-        /// ObjectListView.TriggerGroupExpandCollapse защищённый, а сворачивать группы нужно
-        /// снаружи (меню группы, «свернуть все»). Публичная обёртка.
-        /// </summary>
-        public void ToggleGroupCollapse(OLVGroup Group)
-        {
-            if (Group == null) return;
-
-            try { TriggerGroupExpandCollapse(Group); } catch { }
-        }
-
-        #endregion
-
-        #region линия-указатель для перетаскивания группы
-
-        private int DropIndicatorIndex = -1;
-
-        /// <summary>Куда встанет перетаскиваемая группа (-1 — не показывать). Рисуется линией между заголовками.</summary>
-        public void ShowGroupDropIndicator(int Index)
-        {
-            if (DropIndicatorIndex == Index) return;
-
-            DropIndicatorIndex = Index;
-
-            Invalidate();
-        }
-
-        protected override void WndProc(ref Message m)
-        {
-            // Линию вставки рисуем после родной отрисовки, поверх всего.
-            if (m.Msg == 0x0014 /*WM_PAINT*/ || m.Msg == 0x000F /*WM_ERASEBKGND*/)
-            {
-                base.WndProc(ref m);
-
-                // Поверх родной отрисовки: линия вставки группы и подсветка заголовка,
-                // на который бросают аккаунты.
-                try
-                {
-                    if (DropIndicatorIndex >= 0 && ShowGroups) DrawDropIndicator();
-                    if (!GroupDropRect.IsEmpty) DrawGroupHighlight();
-                }
-                catch { }
-
-                return;
-            }
-
-            if (m.Msg == WM_LBUTTONDOWN || m.Msg == WM_LBUTTONUP || m.Msg == WM_LBUTTONDBLCLK ||
-                m.Msg == WM_RBUTTONDOWN || m.Msg == WM_RBUTTONUP)
-            {
-                try
-                {
-                    int X = (int)(m.LParam.ToInt32() & 0xFFFF);
-                    int Y = (short)(m.LParam.ToInt32() >> 16);
-
-                    int Nudge = GetNudge(X, Y);
-
-                    if (Nudge != 0)
-                        m.LParam = new IntPtr(m.LParam.ToInt32() + (Nudge << 16));
-                }
-                catch
-                {
-                    // Ошибка в подсчёте смещения не имеет права ронять обработку мыши:
-                    // без сообщения контрол теряет клик и состояние выделения.
-                }
-            }
-
-            base.WndProc(ref m);
-        }
-
-        /// <summary>
-        /// Линия вставки поверх уже нарисованного списка. Рисуем после родной отрисовки через
-        /// GDI-контекст окна — так же рисует обратную связь перетаскивания сам ObjectListView
-        /// (SimpleDropSink.DrawFeedback), потому что у нативного контрола своего OnPaint нет.
-        /// </summary>
-        private void DrawGroupHighlight()
-        {
-            using (Graphics G = Graphics.FromHwnd(Handle))
-            using (Pen P = new Pen(Color.FromArgb(230, 0, 150, 215), 2f))
-            using (Brush B = new SolidBrush(Color.FromArgb(45, 0, 150, 215)))
-            {
-                Rectangle R = Rectangle.Inflate(GroupDropRect, -1, -1);
-
-                G.FillRectangle(B, R);
-                G.DrawRectangle(P, R);
-            }
-        }
-
-        private void DrawDropIndicator()
-        {
-            List<OLVGroup> Groups = SafeGroups();
-
-            if (Groups.Count == 0 || !IsHandleCreated) return;
-
-            int Index = Math.Min(DropIndicatorIndex, Groups.Count);
-            int Y = -1;
-
-            if (Index < Groups.Count && TryGetGroupHeaderRect(Groups[Index], out Rectangle Target))
-                Y = Target.Top - 1;
-            else if (Index > 0 && TryGetGroupHeaderRect(Groups[Groups.Count - 1], out Rectangle Last))
-                Y = Math.Min(Last.Bottom + 18, ClientRectangle.Bottom - 2);
-
-            if (Y < 0) return;
-
-            using (Graphics G = Graphics.FromHwnd(Handle))
-            using (Pen P = new Pen(Color.FromArgb(220, 0, 150, 215), 2f))
-                G.DrawLine(P, ClientRectangle.Left, Y, ClientRectangle.Right, Y);
-        }
-
-        #endregion
-
-        /// <summary>
-        /// На сколько пикселей сдвинуть y клика, чтобы он попал на ближайшую строку,
-        /// или 0 когда точка уже на строке (или в заголовке колонок / заголовке группы /
-        /// пустой области под списком).
-        /// </summary>
-        private int GetNudge(int X, int Y)
-        {
-            if (X < 0 || X >= Width || Y < 0 || Y >= Height) return 0;
-
-            int Count = NativeItemCount;
-
-            // Нет нативного согласия с управляющим списком (идёт перестроение) — не трогаем.
-            if (Count <= 0 || Count != Items.Count) return 0;
-
-            // Заголовки групп — не строки: перенос клика на строку украл бы клик у группы.
-            if (ShowGroups && GroupAt(new Point(X, Y)) != null) return 0;
-
-            int FirstTop = 0, LastBottom = 0;
-
-            if (!TryItemRect(0, out Rectangle First)) return 0;
-
-            FirstTop = First.Top;
-
-            // Последняя строка может лежать в свёрнутой группе и прямоугольника не иметь —
-            // тогда нижнюю границу ищем снизу вверх среди последних видимых строк.
-            bool HaveLast = false;
-
-            for (int i = Items.Count - 1; i >= 0 && i >= Items.Count - 64; i--)
-                if (TryItemRect(i, out Rectangle R))
-                {
-                    LastBottom = R.Bottom;
-                    HaveLast = true;
-                    break;
-                }
-
-            if (!HaveLast) return 0;
-
-            if (Y < FirstTop || Y > LastBottom) return 0;
-
-            // уже на строке — делать нечего
-            if (GetItemAt(1, Y) != null) return 0;
-
-            // мёртвая полоска лежит внизу слота строки, поэтому сначала ищем наверх
-            for (int dy = 1; dy <= MaxNudge; dy++)
-            {
-                if (y_in_range(Y - dy) && GetItemAt(1, Y - dy) != null) return -dy;
-                if (y_in_range(Y + dy) && GetItemAt(1, Y + dy) != null) return dy;
-            }
-
-            return 0;
-        }
-
-        private bool y_in_range(int Y) => Y >= 0 && Y < Height;
     }
 
-    /// <summary>Что бросили на заголовок группы.</summary>
+    /// <summary>Аккаунты бросили на заголовок группы.</summary>
     public class GroupDropEventArgs : EventArgs
     {
-        public string GroupName { get; }
-        public List<object> Objects { get; }
-        public DragDropEffects Effect { get; }
-
-        public GroupDropEventArgs(string GroupName, List<object> Objects, DragDropEffects Effect)
-        {
-            this.GroupName = GroupName;
-            this.Objects = Objects;
-            this.Effect = Effect;
-        }
+        public string GroupName;
+        public List<object> Objects = new List<object>();
+        public DragDropEffects Effect;
     }
 }
