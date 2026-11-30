@@ -332,3 +332,7 @@ __pycache__/
 *.xsd.cs
 
 # OpenCover UI anal
+# локальные эксперименты с упаковкой
+*.csproj.bak-*
+*.csproj.disabled-*
+login-debug.log

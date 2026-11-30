@@ -41,6 +41,32 @@ Change the webserver port if you are planning on using any dangerous functions!
 Be careful executing random scripts when having dangerous settings enabled.
 
 # Frequently Asked Questions
+
+## This fork / этот форк
+
+Upstream (`ic3w0lf22/Roblox-Account-Manager`) не обновляется с июля 2024; последняя ветка — 3.7.2.
+Этот форк поддерживает её рабочей: вход починен под текущие страницы логина Roblox, интерфейс
+переведён, список аккаунтов больше не падает.
+
+### Что изменено относительно 3.7.2
+
+- **Локализация UI на русский**, подписи кнопок по смыслу и без обрезки.
+- **Группы аккаунтов**: порядок и сворачивание, заголовки групп работают, перетаскивание группы
+  больше не разворачивает свёрнутые, ошибка списка больше не бросается вверх UI.
+- **Список аккаунтов**: починен крах `ObjectListView`, убрана просадка производительности.
+- **Вход через настоящий браузер**: настоящий Chrome без подмены отпечатка (`StealthPlugin` по
+  умолчанию выключён), починен пикер кнопки входа (PuppeteerSharp 20 не отдаёт `JObject`), страница
+  логина дамится в `login-debug.log` для диагностики.
+- **HTTP-вход с proof-of-work** как опция (портировано из отдельного проекта RobloxKeeper), политика
+  капчи вынесена в настройки.
+- 5 коммитов, 38 файлов, +5500 / −691 строк в исходниках WinForms-приложения.
+
+### Как собрать
+
+Нужен Visual Studio 2022 (или MSBuild) и **.NET Framework 4.7.2 Targeting Pack**. Пакеты
+восстанавливаются по `packages.config` через NuGet (CefSharp 109/117, Fody/Costura и др.).
+`dotnet build` не подходит: проект не SDK-style, а классический `.csproj` под .NET Framework.
+
 ## **Q:** Why is this program detected as a virus?
 
 **A:** Open source programs such as this program are commonly detected as viruses because actual malware may be using the same libaries as this one. For example, account manager may be detected as a RAT because of the Account Control feature, this feature uses [websockets](https://github.com/ic3w0lf22/Roblox-Account-Manager/blob/master/RBX%20Alt%20Manager/Nexus/WebsocketServer.cs) to connect to clients which is the same way actual malware may use to connect maliciously to someone elses computer. If you'd like, you can download [visual studio](https://visualstudio.microsoft.com/downloads/) yourself (it's free) and compile this program on your own, you may even get the same virus detections as the public release.
