@@ -10,6 +10,35 @@
 [Click here to view Roblox Account Manager features](https://github.com/ic3w0lf22/Roblox-Account-Manager/blob/master/README.md#features)
 
 # Roblox Account Manager
+
+## This fork / этот форк
+
+Upstream (`ic3w0lf22/Roblox-Account-Manager`) не обновляется с июля 2024; последняя ветка — 3.7.2.
+Этот форк поддерживает её рабочей: вход починен под текущие страницы логина Roblox, интерфейс
+переведён, список аккаунтов больше не падает.
+
+### Что изменено относительно 3.7.2
+
+- **Локализация UI на русский**, подписи кнопок по смыслу и без обрезки.
+- **Группы аккаунтов**: порядок и сворачивание, заголовки групп работают, перетаскивание группы
+  больше не разворачивает свёрнутые, ошибка списка больше не бросается вверх UI.
+- **Список аккаунтов**: починен крах `ObjectListView`, убрана просадка производительности.
+- **Вход через настоящий браузер**: настоящий Chrome без подмены отпечатка (`StealthPlugin` по
+  умолчанию выключён), починен пикер кнопки входа (PuppeteerSharp 20 не отдаёт `JObject`), страница
+  логина дамится в `login-debug.log` для диагностики.
+- **HTTP-вход с proof-of-work** как опция (портировано из отдельного проекта RobloxKeeper), политика
+  капчи вынесена в настройки.
+- 5 коммитов, 38 файлов, +5500 / −691 строк в исходниках WinForms-приложения.
+
+
+Кнопка Download выше тянет **сборки апстрима**, не этого форка: апстрим собран из кода 3.7.2. Собрать этот форк нужно самому — требования ниже.
+
+### Как собрать
+
+Нужен Visual Studio 2022 (или MSBuild) и **.NET Framework 4.7.2 Targeting Pack**. Пакеты
+восстанавливаются по `packages.config` через NuGet (CefSharp 109/117, Fody/Costura и др.).
+`dotnet build` не подходит: проект не SDK-style, а классический `.csproj` под .NET Framework.
+
 Application that allows you to add multiple accounts into one application allowing you to easily play on alt accounts without having to change accounts
 
 Useful for games that require grinding off other players, or storage accounts that hold in game items or currency, or just to have multiple accounts that you can easily find and use.
@@ -42,40 +71,13 @@ Be careful executing random scripts when having dangerous settings enabled.
 
 # Frequently Asked Questions
 
-## This fork / этот форк
-
-Upstream (`ic3w0lf22/Roblox-Account-Manager`) не обновляется с июля 2024; последняя ветка — 3.7.2.
-Этот форк поддерживает её рабочей: вход починен под текущие страницы логина Roblox, интерфейс
-переведён, список аккаунтов больше не падает.
-
-### Что изменено относительно 3.7.2
-
-- **Локализация UI на русский**, подписи кнопок по смыслу и без обрезки.
-- **Группы аккаунтов**: порядок и сворачивание, заголовки групп работают, перетаскивание группы
-  больше не разворачивает свёрнутые, ошибка списка больше не бросается вверх UI.
-- **Список аккаунтов**: починен крах `ObjectListView`, убрана просадка производительности.
-- **Вход через настоящий браузер**: настоящий Chrome без подмены отпечатка (`StealthPlugin` по
-  умолчанию выключён), починен пикер кнопки входа (PuppeteerSharp 20 не отдаёт `JObject`), страница
-  логина дамится в `login-debug.log` для диагностики.
-- **HTTP-вход с proof-of-work** как опция (портировано из отдельного проекта RobloxKeeper), политика
-  капчи вынесена в настройки.
-- 5 коммитов, 38 файлов, +5500 / −691 строк в исходниках WinForms-приложения.
-
-### Как собрать
-
-Нужен Visual Studio 2022 (или MSBuild) и **.NET Framework 4.7.2 Targeting Pack**. Пакеты
-восстанавливаются по `packages.config` через NuGet (CefSharp 109/117, Fody/Costura и др.).
-`dotnet build` не подходит: проект не SDK-style, а классический `.csproj` под .NET Framework.
-
 ## **Q:** Why is this program detected as a virus?
 
 **A:** Open source programs such as this program are commonly detected as viruses because actual malware may be using the same libaries as this one. For example, account manager may be detected as a RAT because of the Account Control feature, this feature uses [websockets](https://github.com/ic3w0lf22/Roblox-Account-Manager/blob/master/RBX%20Alt%20Manager/Nexus/WebsocketServer.cs) to connect to clients which is the same way actual malware may use to connect maliciously to someone elses computer. If you'd like, you can download [visual studio](https://visualstudio.microsoft.com/downloads/) yourself (it's free) and compile this program on your own, you may even get the same virus detections as the public release.
 
-
 ## **Q:** How do I enable multi-roblox?
 
 **A:** Open the settings menu by clicking the gear/cog icon in the top right, in the `General` tab, you will see a checkbox for `Multi Roblox`, make sure you have Roblox closed, then check the checkbox.
-
 
 ## **Q:** Why was multi-roblox disabled by default?
 
@@ -83,67 +85,54 @@ Upstream (`ic3w0lf22/Roblox-Account-Manager`) не обновляется с и�
 ![2023-05-06 23_58_33-Clipboard](https://user-images.githubusercontent.com/11778654/236662271-ce6bc2c8-7690-436a-97d0-1cfea56b541f.png)
 
 
-
 ## **Q:** Why am I getting CefSharp.Core.Runtime.dll/Object reference not set errors, how do I fix it?
 
 **A:** Download the x86 version from https://docs.microsoft.com/en-US/cpp/windows/latest-supported-vc-redist | On an older OS? Try downloading [older versions of vcredist](https://docs.microsoft.com/en-US/cpp/windows/latest-supported-vc-redist?view=msvc-170#visual-studio-2013-vc-120) by scrolling down on or clicking the link | If that doesn't work, download the latest .NET Framework from https://dotnet.microsoft.com/download/dotnet-framework
-
 
 ## **Q:** Why do my accounts have yellow/red dots on them?
 
 **A:** The yellow-red dots that appear on an account means that account hasn't been used in over 20 days, as that day counter goes up, the dot appears more red. You can get rid of this dot by joining a game or enabling developer mode and clicking "Get Authentication Ticket" when you right click an account (works with multiple).
 
-
 ## **Q:** How do I backup my accounts file?
 
 **A:** Download [RAMDecrypt](https://github.com/ic3w0lf22/RAMDecrypt) and follow the instructions provided, then you can save the fully decrypted file in google drive, on a flash drive, or where ever you'd like. This does **NOT** work on files that didn't originate from your PC.
-
 
 ## **Q:** How do I prevent Windows Defender from deleting alt manager files?
 
 **A:** Add an exclusion for the Roblox Account Manager folder, here's a video on how to add an exclusion: https://youtu.be/1r93NtwZt4o
 
-
 ## **Q:** Can I join vip servers using alt manager?
 
 **A:** Yes you can, just make sure the place id is the same as the game you're trying to join, then paste the whole vip server link into the Job ID box and press Join Server
-
 
 ## **Q:** Are there docs for the API?
 
 **A:** Yes, there are Docs: https://ic3w0lf22.gitbook.io/roblox-account-manager/
 
-
 ## **Q:** My anti virus detects this program as a virus. Should I not use it?
 
 **A:** No. This program is in no way malicious, it's source code is fully available & trusted by a lot of people in the community. Some anti-virus programs may detect Account Manager as malicious because of the auto update function (a similar thing happens with Roblox Studio Mod Manager as well)
-
 
 ## **Q:** Can you use this on Mac?
 
 **A:** No, unfortunately we do not have compatibility with mac osx devices at this moment. This may change in the future.
 
-
 ## **Q:** You should add ${feature}.
 
 **A:** If you have a idea or a request for a feature you can submit such ideas/requests in suggestions
-
 
 ## **Q:** I’ve encountered a bug/issue on this software
 
 **A:** If you have a bug or issue please explain your issue with screenshots (if possible) and/or a highly descriptive explanation in bugs we will try to get back to you ASAP.
 Make sure you click "Open Details" before screenshotting. Please make sure your output is in English.
 
-
 ## **Q:** I can’t launch multiple accounts repeatedly.
 
 **A:** This is due to Roblox’s rate limiting
 
-
 ## **Q:** Adding an account doesn't work
 
 **A:** Restart the program, this issue will be fixed next update
-
 
 ## **Q:** Can you get banned for using this?
 
