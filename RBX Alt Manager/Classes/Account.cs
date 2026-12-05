@@ -926,6 +926,12 @@ namespace RBX_Alt_Manager
                 if (!AllowPublicJoin && !FollowUser && !JoinVIP && !JobGuidRegex.IsMatch(JobID ?? string.Empty))
                     return PublicJoinBlocked($"The resolved launch target ({AuthDebug.Trunc(JobID, 120)}) is not a specific server.", $"Place: {PlaceID}");
 
+                // Мультизапуск: мьютекс-арматор перепроверяется прямо перед стартом
+                // клиента. Если при запуске RAM игра была открыта и мьютекс не достался,
+                // здесь он освобождён и подхватывается без «щёлкни галкой off/on».
+                // Если игра до сих пор открыта — вызов ничего не меняет (как раньше).
+                try { AccountManager.Instance?.UpdateMultiRoblox(); } catch { }
+
                 double LaunchTime = Math.Floor((DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds * 1000);
 
                 if (AccountManager.UseOldJoin)

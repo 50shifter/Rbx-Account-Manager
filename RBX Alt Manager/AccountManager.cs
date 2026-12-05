@@ -1364,24 +1364,57 @@ namespace RBX_Alt_Manager
                 LaunchNexus.PerformClick();
         }
 
+        private static readonly object MultiLock = new object();
+
+        // Мьютекс «ROBLOX_singletonMutex» — отказ клиента запускать второй инстанс.
+        // Держа его, RAM добивается мультизапуска. Раньше попытка была ровно одна —
+        // при старте приложения: если в этот момент была открыта игра, мьютекс был занят,
+        // а флаг-то уже «включён» — отсюда жалоба «включено, но после перезапуска RAM
+        // нужно щёлкнуть галкой off/on». Теперь та же функция вызывается ещё и перед
+        // запуском клиента (Account.JoinServer): к этому моменту прошлый клиент обычно
+        // уже закрыт. Вызов дешёвый: если мьютекс уже наш — просто ничего не делаем.
         public bool UpdateMultiRoblox()
         {
             bool Enabled = General.Get<bool>("EnableMultiRbx");
 
             if (Enabled && rbxMultiMutex == null)
-                try
+                lock (MultiLock)
                 {
-                    rbxMultiMutex = new Mutex(true, "ROBLOX_singletonMutex");
+                    if (rbxMultiMutex != null) return true; // успели другой ниткой
 
-                    if (!rbxMultiMutex.WaitOne(TimeSpan.Zero, true))
+                    Mutex M = null;
+                    try
+                    {
+                        M = new Mutex(true, "ROBLOX_singletonMutex");
+
+                        if (!M.WaitOne(TimeSpan.Zero, true))
+                        {
+                            // Мьютекс держит открытая игра — до её закрытия мульти не включить.
+                            M.Close();
+                            return false;
+                        }
+
+                        rbxMultiMutex = M;
+                    }
+                    catch (AbandonedMutexException)
+                    {
+                        // Прежний владелец умер, и владение перешло к нам вместе с исключе-
+                        // нием: мьютекс НАШ, мульти работает. Проглотить его как false —
+                        // значит оставить пользователя с «включено, но не работает».
+                        rbxMultiMutex = M;
+                    }
+                    catch
+                    {
+                        try { if (M != null) M.Close(); } catch { }
                         return false;
+                    }
                 }
-                catch { return false; }
             else if (!Enabled && rbxMultiMutex != null)
-            {
-                rbxMultiMutex.Close();
-                rbxMultiMutex = null;
-            }
+                lock (MultiLock)
+                {
+                    try { rbxMultiMutex?.Close(); } catch { }
+                    rbxMultiMutex = null;
+                }
 
             return true;
         }
