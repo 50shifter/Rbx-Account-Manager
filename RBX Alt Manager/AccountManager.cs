@@ -1774,6 +1774,51 @@ namespace RBX_Alt_Manager
 
             AltManagerWS?.Stop();
 
+            // Мультизапуск (факт пользователя, 06.12): при выходе RAM игры оставались
+            // жить, держали «ROBLOX_singletonMutex», и после перезапуска мульти не
+            // включался, пока все окна не закроешь руками и галку не перещёлкаешь.
+            // При включённом EnableMultiRbx просим игры закрыться вместе с RAM: на
+            // следующем старте мьютекс свободен и настройка работает сразу, без
+            // перещёлкивания. Закрытие мягкое — CloseMainWindow (это как крестик в
+            // окне; жёсткий Kill посреди игры портит состояние клиента — см.
+            // AutoCloseLastProcess), Kill только недобитым через 3 с. Вне мульти —
+            // поведение не меняем: игры переживают выход RAM, как раньше.
+            if (General.Get<bool>("EnableMultiRbx"))
+                try
+                {
+                    List<Process> Clients = new List<Process>();
+
+                    foreach (Process P in Process.GetProcessesByName("RobloxPlayerBeta"))
+                        try
+                        {
+                            string CommandLine = P.GetCommandLine();
+
+                            // Служебный второй процесс клиента (пустая строка/"\\??\\") и всё,
+                            // что не запущено с игровым токеном/join-скриптом, — не трогаем
+                            // (тот же фильтр, что в RobloxWatcher.CheckProcesses).
+                            if (string.IsNullOrEmpty(CommandLine) || CommandLine.StartsWith("\\??\\")) continue;
+                            if (!CommandLine.Contains("-t ") && !CommandLine.Contains("-j ")) continue;
+
+                            Clients.Add(P);
+                        }
+                        catch { }
+
+                    foreach (Process P in Clients)
+                        try { P.CloseMainWindow(); } catch { }
+
+                    DateTime Until = DateTime.Now.AddSeconds(3);
+
+                    while (DateTime.Now < Until && Clients.Any(P => { try { return !P.HasExited; } catch { return false; } }))
+                    {
+                        System.Windows.Forms.Application.DoEvents();
+                        System.Threading.Thread.Sleep(100);
+                    }
+
+                    foreach (Process P in Clients)
+                        try { if (!P.HasExited) P.Kill(); } catch { }
+                }
+                catch (Exception x) { Program.Logger.Error($"[выход] не удалось закрыть клиенты Roblox: {x.Message}"); }
+
             if (PlaceID == null || string.IsNullOrEmpty(PlaceID.Text)) return;
 
             General.Set("SavedPlaceId", PlaceID.Text);
