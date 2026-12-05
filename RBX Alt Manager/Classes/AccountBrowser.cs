@@ -38,6 +38,10 @@ namespace RBX_Alt_Manager.Classes
         public Page page;
         public Vector2 Size = new Vector2(880, 740), Position;
         public int Index = -1;
+        // Интерактивный ли путь (человек нажал «Добавить») или автоматический (список
+        // «логин:пароль», планировщик). Отказ Роблокса показываем только первому: в пакете из
+        // десятка аккаунтов окно на каждый отказ — не помощь, а помеха, там всё в журнале.
+        public bool Interactive;
         // Профиль, на котором реально поднялся этот браузер (нужен, чтобы слот не отдавали
         // дважды: Chrome на Windows держит профиль своим мьютексом и второй запуск просто
         // умирает с "Failed to launch browser!").
@@ -52,13 +56,226 @@ namespace RBX_Alt_Manager.Classes
         // «px-widget» каждые 1,5 с до самого таймаута). В Keeper это отработано иначе:
         // пару попыток — потом свежая страница и другой профиль, а не клики вечно.
         private const int MaxWidgetClicks = 2;
+
+        // Автоклик по капче выключен по умолчанию. Замер 05.12.2026 (harness/envprobe, чистый
+        // браузер, свежий профиль): ступень captchav2 выставляется аккаунту и IP даже когда
+        // браузер чист, и это ВИДИЖЕТ-для-рук виджет; Роблоксов собственный proof-of-work
+        // страница решает сама за ~1 с до него. Автоклик по такому виджету ломает его же
+        //(payload привязан к клиенту) — пользователь видит «прошёл капчу — PLEASE TRY AGAIN»
+        // и по кругу. Включается только осознанно: AutoSolveCaptcha=true в RAMSettings.ini.
+        private static bool AutoSolveCaptcha
+        {
+            get
+            {
+                return AccountManager.General.Exists("AutoSolveCaptcha") &&
+                       AccountManager.General.Get<bool>("AutoSolveCaptcha");
+            }
+        }
         private const int WidgetClickSpacingMs = 20000;
-        private const int MaxLoginReloads = 2;
-        private const int ReloadSpacingMs = 40000;
         private const int BurnedProfileLimit = 5;
 
         private const string UsernameField = "#login-username, input[name='username'], input[type='text'][id*='username' i]";
         private const string PasswordField = "#login-password, input[name='password'], input[type='password']";
+
+        // Сколько ждём, пока поле освободится (оверлей снимут) и пока им можно будет бить
+        // мышью. Прежний путь вёл себя иначе: el.ClickAsync сам прокручивает поле в область
+        // видимости, и если поле закрыто оверлеем Роблокса (прокрутка страницы при этом
+        // lock'нута), он ждёт 180 с молча — это и есть «заедает». Замерено 03.12.2026 на
+        // профиле chrome-profile-0: TimeoutException "Timeout of 180000 ms exceeded" внутри
+        // ElementHandle.ClickAsync <- ScrollIntoViewIfNeeded <- IsIntersectingViewport.
+        private const int FieldWaitMs = 20000;
+        private const int PollMs = 700;
+
+        // ---------- журнал одной попытки входа ----------
+        // Каждый проход входа пишется в два места: общий log.txt (Program.Logger) и
+        // login-debug.log (LoginTrace — тот же компактный трейс, что ведёт HTTP-вход).
+        // Раньше браузерный вход не написал в login-debug.log ни строки: файла даже не
+        // создавалось, и «на каком шаге встал вход» было неоткуда взять.
+        private string LoginTag = "вход";
+        private DateTime LoginStartUtc = DateTime.MinValue;
+        private bool SessionSeen;           // сессионная кука появилась — вход состоялся
+        private bool AccountAdded;          // аккаунт уже добавлен, второй раз не добавляем
+        private readonly HashSet<string> PreLoginSessionCookies = new HashSet<string>();
+        private string NetworkChallengeSurface;
+
+        private void BeginLoginTrace(string Username)
+        {
+            // Один объект AccountBrowser = одна попытка входа. Время начала ставится ровно один
+            // раз, чтобы записи из Login() и из LoginTask шли в одной шкале.
+            if (LoginStartUtc == DateTime.MinValue) LoginStartUtc = DateTime.UtcNow;
+
+            LoginTag = "вход " + (string.IsNullOrEmpty(Username) ? "без данных (печатают в окне)" : Username);
+        }
+
+        /// <summary>Одна строка журнала попытки входа: время с начала попытки + что произошло.</summary>
+        private void TraceLogin(string Message)
+        {
+            // Вне попытки входа (например из обработчика закрытия окна браузера для существующего
+            // аккаунта) отсчитывать не от чего — пишем строку без времени.
+            if (LoginStartUtc == DateTime.MinValue)
+            {
+                LoginTrace.Line(LoginTag, Message);
+                return;
+            }
+
+            LoginTrace.Line(LoginTag, $"(+{Math.Round((DateTime.UtcNow - LoginStartUtc).TotalSeconds)}с) {Message}");
+        }
+
+        // ---------- «что сейчас на экране» ----------
+        // Роблокс закрывает форму сам: страница дёргает apis.roblox.com/challenge/... и
+        // рисует задачу proof-of-work в iframe с srcdoc — URL у такого кадра «about:srcdoc».
+        // Прежние детекторы смотрели на URL кадров и на чужие виджеты (PerimeterX,
+        // reCaptcha, Turnstile), поэтому своего челленджа не видели вовсе: SurfaceOfUrl
+        // знает «challenge.roblox.com» и «pow-puzzle», но не «apis.roblox.com/challenge»,
+        // а DOM-запрос искал только чужие селекторы. Плюс текст самой страницы не помогает:
+        // подпись задачи живёт внутри srcdoc-кадра и в innerText основного документа его нет.
+        // Первый аргумент — селекторы полей через '|'; первым токеном считается сам селектор.
+        private const string ScreenStateJs = @"(Args) => {
+            const parts = String(Args).split('|');
+            const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+            const box = (e) => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; };
+            const tagOf = (e) => e ? ((e.tagName || '?').toLowerCase() + (e.id ? '#' + e.id : '') + (e.className && typeof e.className === 'string' ? '.' + norm(e.className).replace(/\s+/g, '.') : '')).slice(0, 70) : '<нет элемента>';
+            const out = { url: location.href, variant: 'unknown', locked: getComputedStyle(document.body).overflow === 'hidden', blockers: [], fields: [] };
+
+            const body = norm(document.body ? document.body.innerText : '');
+            if (/Username, email, or phone/i.test(body) || document.querySelector('#otp-login-button, #cross-device-login-button')) out.variant = 'new';
+            else if (document.querySelector('#login-button') || /Forgot Password or Username/i.test(body)) out.variant = 'classic(quick sign-in)';
+
+            const CHALLENGE = ['iframe[srcdoc]', 'iframe[src*=""apis.roblox.com/challenge""]', 'iframe[src*=""challenge"" i]', '.rbx-challenge-iframe', '#challengeUI', 'div[class*=""challenge"" i][style*=""position: fixed""]'];
+            for (const sel of CHALLENGE) {
+                let list = [];
+                try { list = Array.from(document.querySelectorAll(sel)); } catch (e) { continue; }
+                for (const el of list) {
+                    const b = box(el);
+                    if (b.w < 40 || b.h < 24) continue;
+                    out.blockers.push({ what: 'кадр', sel, tag: tagOf(el), box: b, src: String(el.getAttribute('src') || (el.hasAttribute('srcdoc') ? '<srcdoc>' : '')).slice(0, 90), text: norm(el.textContent).slice(0, 50) });
+                }
+            }
+
+            for (const raw of parts) {
+                const sel = raw.split(',')[0].trim();
+                if (!sel) continue;
+                let el = null;
+                try { el = document.querySelector(sel); } catch (e) {}
+                if (!el) { out.fields.push({ sel, present: false, inView: false, covered: true, by: '<поля нет>' }); continue; }
+                const b = box(el);
+                const cx = Math.round(b.x + b.w / 2), cy = Math.round(b.y + b.h / 2);
+                let top = null;
+                try { top = document.elementFromPoint(cx, cy); } catch (e) {}
+                let own = false;
+                try { own = !!top && (top === el || el.contains(top) || (top.closest && top.closest(sel) === el)); } catch (e) {}
+                out.fields.push({ sel, present: true, box: b, cx, cy, inView: b.w > 2 && b.h > 2 && cx >= 0 && cy >= 0 && cx <= innerWidth && cy <= innerHeight, covered: !own, by: own ? '' : tagOf(top) });
+            }
+            return JSON.stringify(out);
+        }";
+
+        /// <summary>
+        /// Снимок страницы входа: вариант страницы, чем закрыта форма, можно ли бить по полям.
+        /// null — страницу уже не прочитать (закрылась/переехала).
+        /// </summary>
+        private async Task<JObject> ScreenStateAsync(Page page, params string[] Selectors)
+        {
+            try
+            {
+                string Raw = await page.EvaluateFunctionAsync<string>(ScreenStateJs, string.Join("|", Selectors));
+                return string.IsNullOrEmpty(Raw) || Raw == "null" ? null : JObject.Parse(Raw);
+            }
+            catch { return null; }
+        }
+
+        private static string DescribeScreenState(JObject S)
+        {
+            if (S == null) return "<страница не читается>";
+
+            return $"{S.Value<string>("url")} вариант={S.Value<string>("variant")} прокрутка_lock={S.Value<bool>("locked")}" +
+                   $" блокеры={S["blockers"]?.ToString(Formatting.None) ?? "[]"}";
+        }
+
+        /// <summary>
+        /// Точка поля, по которой можно бить настоящей мышью: поле в области видимости и
+        /// ничем не перекрыто. Если поле просто уехало за экран — сами подводим его
+        /// scrollIntoView (без el.ClickAsync, который на это же и вешается). Ждём не больше
+        /// BudgetMs, и если не дождались — честно пишем, что поле закрыло.
+        /// </summary>
+        private async Task<JObject> FieldPointAsync(Page page, string Selector, int BudgetMs)
+        {
+            string Primary = Selector.Split(',')[0].Trim();
+            int Waited = 0;
+            string Last = null;
+            bool Scrolled = false;
+
+            while (true)
+            {
+                JObject S = await ScreenStateAsync(page, Primary, "#login-button");
+                JObject F = S?["fields"]?.OfType<JObject>().FirstOrDefault(f => f.Value<string>("sel") == Primary);
+
+                if (F != null && F.Value<bool>("inView") && !F.Value<bool>("covered"))
+                {
+                    if (Last != null) TraceLogin($"поле {Primary} свободно");
+                    return F;
+                }
+
+                string Reason = F == null ? "страница не читается" :
+                    !F.Value<bool>("present") ? "поля нет в DOM" :
+                    !F.Value<bool>("inView") ? "вне области видимости, box=" + F["box"].ToString(Formatting.None) :
+                    "перекрыто «" + F.Value<string>("by") + "»";
+
+                if (Reason != Last)
+                {
+                    Last = Reason;
+
+                    Program.Logger.Warn($"[AccountBrowser] полем {Primary} нельзя пока пользоваться: {Reason}. " +
+                        $"Страница: {DescribeScreenState(S)}");
+                    TraceLogin($"{Primary}: {Reason}");
+                }
+
+                if (Waited >= BudgetMs) return null;
+
+                // Уехали за экран без оверлея — подводим сами; с lock'нутой прокруткой это
+                // всё равно не сработает, и мы не делаем вид, что стараемся.
+                if (!Scrolled && F != null && F.Value<bool>("present") && !F.Value<bool>("inView") &&
+                    (S["blockers"] == null || !S["blockers"].HasValues) && !S.Value<bool>("locked"))
+                {
+                    Scrolled = true;
+                    try { await page.EvaluateExpressionAsync("(() => { const e = document.querySelector('" + Primary + "'); if (e) e.scrollIntoView({block: 'center'}); })()"); }
+                    catch { }
+                }
+
+                await Task.Delay(PollMs);
+                Waited += PollMs;
+            }
+        }
+
+        /// <summary>
+        /// Свой челлендж Роблокса по его srcdoc-кадру: по URL его не найти, поэтому читаем сам
+        /// кадр. null — такого кадра нет.
+        /// </summary>
+        private async Task<string> ChallengeFrameAsync(Page page)
+        {
+            try
+            {
+                foreach (Frame F in page.Frames)
+                {
+                    string U = F.Url ?? "";
+
+                    // Кадр с задачей бывает либо srcdoc (тогда URL вообще ничего не говорит),
+                    // либо на адресе роблоксовского challenge-сервиса.
+                    if (!(U == "about:srcdoc" || U.Contains("challenge") || U.Contains("captcha") || U.Contains("/pow/"))) continue;
+
+                    try
+                    {
+                        string Text = await F.EvaluateFunctionAsync<string>(@"() => (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 120)");
+                        if (string.IsNullOrWhiteSpace(Text)) continue;
+
+                        return $"собственная задача Роблокса в кадре «{(U == "about:srcdoc" ? "srcdoc" : U.Split('?')[0])}», текст: {Text}";
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            return null;
+        }
 
 
         private static readonly HashSet<string> ProfilesInUse = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -90,6 +307,12 @@ namespace RBX_Alt_Manager.Classes
                 Position = new Vector2(Screen.PrimaryScreen.WorkingArea.Width / 2 - (Size.X / 2), Screen.PrimaryScreen.WorkingArea.Height / 2 - (Size.Y / 2));
 
             List<string> Args = new List<string>(Arguments ?? Array.Empty<string>());
+
+            // Убитый вместе с приложением Chrome оставляет в профиле exit_type=Crashed, и при
+            // следующем запуске поверх окна висит пузырь «Chrome неправильно закрылся» с
+            // предложением восстановить вкладки. Флаг известен Chrome с 113 версии, а неизвестный
+            // флаг Chrome молча игнорирует — риск нулевой.
+            Args.Add("--hide-crash-restore-bubble");
 
             // The real browser build reports navigator.webdriver through the blink AutomationControlled
             // feature; hiding it keeps CDP-driven launches from advertising themselves as automated.
@@ -198,19 +421,69 @@ namespace RBX_Alt_Manager.Classes
                 // localStorage survive restarts, so the (IP, profile) pair builds reputation and gets
                 // challenged less often. Stale Roblox sessions are cleared in LoginTask before the
                 // login page loads.
-                // Keep all of PuppeteerSharp's default launch arguments EXCEPT --enable-automation:
-                // that flag is what makes Chrome show the "Chrome for Testing is for automated testing
-                // purposes only" / "Chrome is being controlled by automated test software" infobars.
-                // Puppeteer's default argument set is itself a well-known bot fingerprint, so dropping
-                // it wholesale is on purpose - a plain double-clicked Chrome has none of them.
+                // Про набор аргументов по умолчанию. Замер 04.12.2026 (harness/flag_probe.exe,
+                // командная строка реального процесса Chrome): IgnoreDefaultArgs=true в 20.2.6
+                // набор НЕ убирает — все 23 флага уходят в Chrome всё равно. Режет их только
+                // IgnoredDefaultArgs, и режет ровно по совпадению строки. Поэтому здесь лежит
+                // то, от чего толку нет либо вред есть; остальное оставлено намеренно:
+                // --disable-background-timer-throttling и --disable-backgrounding-occluded-windows
+                // держат окно входа в тонусе, пока оно underneath (Роблоксову proof-of-work нужно
+                // считать, а не спать), --disable-sync и --disable-extensions не поднимают в
+                // служебном профиле пузыри «включите расширения» и «войдите в Google».
                 IgnoreDefaultArgs = true,
-                IgnoredDefaultArgs = new[] { "--enable-automation" }
+                IgnoredDefaultArgs = new[]
+                {
+                    // ГЛАВНЫЙ ПРИЗНАК АВТОМАТИЗАЦИИ. Снят замером 05.12.2026: в командной
+                    // строке реального Chrome, которого поднимает RAM, этот флаг присутствовал
+                    // (набор по умолчанию Puppeteer, IgnoreDefaultArgs=true его не убирает).
+                    // Именно он даёт Chrome плашку «Chrome находится под управлением
+                    // автоматизированного тестового ПО» и navigator.webdriver=true, и именно
+                    // его Роблокс видит: в той же сессии его сервисам уходил 403
+                    // (rotating-client-service/v1/register, v2/captcha, /submit), а CSP
+                    // страницы запрещал blob:-воркер, на котором считается proof-of-work —
+                    // отсюда «VERIFY YOU ARE A HUMAN» и «PLEASE TRY AGAIN» по кругу.
+                    "--enable-automation",
+                    // Из-за него Chrome вешает на окно «вы используете неподдерживаемый флаг
+                    // командной строки: --enable-blink-features=IdleDetection» (скриншот
+                    // 04.12.2026) и он же явный признак автоматизации.
+                    "--enable-blink-features=IdleDetection",
+                    // Подменяет настоящий цветовой профиль монитора на sRGB — видно и в
+                    // скриншоте окна, и в отпечатке canvas.
+                    "--force-color-profile=srgb",
+                    // Мёртвый флаг: Chrome перестал его понимать ещё в 63-й. Выглядит как
+                    // «это автоматизация», не делает ничего.
+                    "--disable-infobars",
+                    // Пустое значение.
+                    "--enable-features=",
+                    // Keychain и password-store — macOS/Linux, на Windows пустое место.
+                    "--use-mock-keychain",
+                    "--password-store=basic",
+                    // Деление памяти /dev/shm — тоже Linux.
+                    "--disable-dev-shm-usage",
+                    // Их набор отключаем целиком и ставим свой, со своим списком ниже: Chrome
+                    // из повторяющегося флага берёт первое вхождение, так что переопределить
+                    // его можно только убрав их.
+                    "--disable-features=Translate,AcceptCHFrame,MediaRouter,OptimizationHints,ProcessPerSiteUpToMainFrameThreshold",
+                },
             };
 
-            // Отпечаток снимаем настоящий, а не «стелс». Замерен на этой машине (harness/fp_probe.exe):
-            // чистый запуск установленного Chrome 157.0.8103.79 даёт navigator.webdriver=false с
-            // нативным геттером, 5 настоящих плагинов, languages ru-RU/ru/en-US/en, GPU-рендерер
-            // ANGLE (NVIDIA RTX 2060 SUPER), UA-CH 157.0.8103.79 согласно UA. StealthPlugin же со
+            // Свой --disable-features: тот же набор плюс TranslateUI — иначе поверх окна входа
+            // всплывает «Перевести эту страницу?» (страница английская, интерфейс русский).
+            // Одного Translate для этого пузыря мало, замерено на Chrome 158.
+            if (!Args.Any(a => a.StartsWith("--disable-features=")))
+                Args.Add("--disable-features=Translate,TranslateUI,AcceptCHFrame,MediaRouter," +
+                         "OptimizationHints,ProcessPerSiteUpToMainFrameThreshold");
+
+            // Отпечаток снимаем настоящий, а не «стелс»: замерен на этой машине
+            // (harness/fp_probe.exe) — 5 настоящих плагинов, languages ru-RU/ru/en-US/en,
+            // GPU-рендерер ANGLE (NVIDIA RTX 2060 SUPER), UA-CH соответствует UA.
+            //
+            // Уточнение к прежней записи: «чистый запуск даёт webdriver=false» неверно. Замер
+            // 04.12.2026 (harness/flag_probe.exe): тот же запуск без
+            // --disable-blink-features=AutomationControlled даёт navigator.webdriver=true; с ним —
+            // false с нативным геттером. Снятие --enable-automation само по себе webdriver не
+            // обнуляет, так что флаг оставляем. Скрипты StealthPlugin поверх этого перечисляет
+            // ниже — они портят настоящий отпечаток. StealthPlugin же со
             // значениями по умолчанию перезаписывает всё это приближениями 2021 года: languages ->
             // en-US/en (а Accept-Language остаётся русский - расхождение заголовка и DOM),
             // hardwareConcurrency -> 4 (реально 12), WebGL-рендерер -> «Intel Iris OpenGL Engine»
@@ -250,9 +523,18 @@ namespace RBX_Alt_Manager.Classes
 
                 if (Exe == null)
                 {
+                    // First run downloads Chrome for Testing into %LOCALAPPDATA%\PuppeteerSharp — this is
+                    // the one place where the login button can sit doing nothing for minutes, so the
+                    // download gets a record of its own before it starts.
+                    Program.Logger.Info($"[AccountBrowser] скачиваю Chrome for Testing {PuppeteerSharp.BrowserData.Chrome.DefaultBuildId} " +
+                        $"в {Fetcher.CacheDir} — в первый раз это может занять минуты, дальше этот шаг пропускаем");
+
+                    DateTime DownloadStart = DateTime.UtcNow;
                     await Fetcher.DownloadAsync(PuppeteerSharp.BrowserData.Chrome.DefaultBuildId);
+
                     EngineFullVersion = PuppeteerSharp.BrowserData.Chrome.DefaultBuildId;
-                    Program.Logger.Warn($"[AccountBrowser] стартую Chrome for Testing {EngineFullVersion} (запасной движок)");
+                    Program.Logger.Warn($"[AccountBrowser] стартую Chrome for Testing {EngineFullVersion} (запасной движок), " +
+                        $"скачивание заняло {Math.Round((DateTime.UtcNow - DownloadStart).TotalSeconds)} с");
                 }
                 else
                 {
@@ -325,8 +607,41 @@ namespace RBX_Alt_Manager.Classes
                 {
                     lock (ProfilesGate) ProfilesInUse.Remove(ActiveProfile);
                     Proxy?.Dispose();
+
+                    if (!AccountAdded && LoginStartUtc != DateTime.MinValue)
+                        TraceLogin("соединение с браузером закрыто, аккаунт так и не добавлен");
                 };
             else if (Proxy != null) browser.Disconnected += (s, e) => Proxy.Dispose();
+
+            // Кто убил окно входа — из журнала раньше было неоткуда узнать: окно пропадало, а в
+            // log.txt не было ни строки. Process.Exited даёт код возврата, по нему видно,
+            // убили ли процесс (код из TerminateProcess) или Chrome вышел сам.
+            try
+            {
+                Process Proc = browser.Process;
+
+                if (Proc != null)
+                {
+                    Proc.EnableRaisingEvents = true;
+
+                    Proc.Exited += (s, e) =>
+                    {
+                        // ExitCode бывает недоступен, если PuppeteerSharp уже освободил объект
+                        // процесса в своём обработчике — выдумывать за него код не будем.
+                        string Code;
+                        try { Code = Proc.ExitCode.ToString(); } catch { Code = "недоступен (PuppeteerSharp уже снял процесс)"; }
+
+                        Program.Logger.Warn($"[AccountBrowser] процесс браузера завершился с кодом {Code} " +
+                            $"({(AccountAdded ? "аккаунт добавлен — закрыли сами" : "аккаунт не добавлен")}); " +
+                            $"профиль «{(ActiveProfile != null ? Path.GetFileName(ActiveProfile) : "неизвестен")}»");
+                        TraceLogin("процесс браузера завершился, код " + Code);
+                    };
+                }
+            }
+            catch (Exception x)
+            {
+                Program.Logger.Warn("[AccountBrowser] не удалось подписаться на завершение процесса браузера: " + x.Message.Split('\n')[0]);
+            }
 
             // Подсказки движка (sec-ua / navigator.userAgentData) правим ТОЛЬКО когда сидим на
             // Chrome for Testing: у установленного Chrome UA и UA-CH уже согласованы между
@@ -407,15 +722,67 @@ namespace RBX_Alt_Manager.Classes
 
         public async Task Login(string Username = "", string Password = "", string[] Arguments = null)
         {
-            // Основной путь — браузер, настоящий окно и настоящий клик. HTTP-вход (порт способа из
-            // RobloxKeeper) оставлен опцией в RAMSettings.ini: HttpLogin=true. Он отвечает на тот же
-            // POST /v2/login без страницы «Verify you are human», но ни одного входа ним ещё не
-            // проверялось на живом аккаунте, поэтому по умолчанию он выключен.
-            if (!string.IsNullOrEmpty(Username) && !string.IsNullOrEmpty(Password) &&
-                AccountManager.General.Exists("HttpLogin") && AccountManager.General.Get<bool>("HttpLogin") &&
-                await LoginOverHttp(Username, Password)) return;
+            // Основной путь — чистый HTTP: тот же POST /v2/login, который делает страница входа,
+            // но без окна браузера. Ни профиля, ни очереди слотов, ни задачи «verify you are
+            // human», ни пузырей Chrome — то есть никакого «окружения», которое надо учитывать.
+            //
+            // Сделан основным 04.12.2026 после замера боевым кодом этого приложения с этой
+            // машины (harness/httpprobe/HttpProbe.exe): Роблокс отвечает по существу —
+            // «403 code=1 Incorrect username or password» за 780-980 мс, заголовков
+            // rblx-challenge-* нет, доказательство работы и attestation не требуются. До этого
+            // он был выключен по умолчанию только потому, что ни одного входа ним не проверялось.
+            //
+            // Вернуть прежнее поведение: HttpLogin=false в RAMSettings.ini.
+            // По умолчанию вход — кнопкой Log In в окне браузера (запрос пользователя
+            // 05.12.2026): RAM только заполняет поля и жмёт кнопку доверенным кликом, дальше
+            // страница и человек делают всё сами, эндпоинты Роблокса RAM не дёргает.
+            // Чистый HTTP остался как явный быстрый_lane: HttpLogin=true в RAMSettings.ini —
+            // он добавляет аккаунт без окна за ~1 с, но упирается в ступень captchav2.
+            BeginLoginTrace(Username);
 
-            await LaunchBrowser("https://roblox.com/login", Arguments: Arguments, PostNavigation: async (page) => await LoginTask(page, Username, Password));
+            // Единственный путь входа — встроенный браузер WebView2 (Edge-рантайм) без
+            // отладочного протокола: запрос пользователя 05.12.2026 «запускай только его».
+            // Ветки Chrome+CDP и чистого HTTP из входа убраны: капча и инфобар «управляет
+            // автоматическое тестовое ПО» приходили именно от них.
+            TraceLogin("движок: встроенный браузер WebView2, без отладочного протокола");
+
+            // Свой каталог user-data для Edge-рантайма: папка chrome-profile-N содержит
+            // раскладку Chrome, WebView2 её не понимает и плодит ошибки.
+            string Wv2Profile = Path.Combine(Environment.CurrentDirectory,
+                "wv2-profile-" + (Index < 0 ? 0 : Index % 8));
+
+            WebView2LoginResult R = await WebView2Login.RunAsync(
+                Username, Password, Wv2Profile, TraceLogin);
+            if (R.Success)
+            {
+                TraceLogin("кука сессии получена (длина " + (R.Cookie?.Length ?? 0) + "), добавляю аккаунт в RAM");
+                try
+                {
+                    Account Added = AccountManager.AddAccount(R.Cookie, Password);
+                    if (Added != null)
+                    {
+                        TraceLogin("аккаунт добавлен в список: " + Added.Username + " (ID " + Added.UserID + ")");
+                        Program.Logger.Info($"[вход] WebView2: аккаунт {Added.Username} добавлен в RAM, cookie {R.Cookie.Length} Б");
+                    }
+                    else
+                    {
+                        TraceLogin("Роблокс не принял куку сессии — аккаунт НЕ добавлен (Account.Valid=false)");
+                        Program.Logger.Warn("[вход] WebView2: кука получена, но аккаунт не добавился — Роблокс не вернул данные по куке");
+                        NotifyUser(Username, "Аккаунт не добавился",
+                            "Кука сессии получена, но Роблокс не вернул по ней данные аккаунта. " +
+                            "Повтори добавление — иногда помогает второй заход.");
+                    }
+                }
+                catch (Exception Ex)
+                {
+                    TraceLogin("сбой добавления в RAM: " + Ex.Message);
+                    Program.Logger.Error("[вход] WebView2: сбой AddAccount: " + Ex);
+                }
+                return;
+            }
+
+            TraceLogin("встроенный браузер не довёл: " + R.FailReason);
+            Program.Logger.Info("[вход] WebView2 не довёл: " + R.FailReason);
         }
 
         /// <summary>
@@ -443,6 +810,10 @@ namespace RBX_Alt_Manager.Classes
                     return true;
                 }
 
+                NotifyUser(Username, "Аккаунт не добавился",
+                    "Роблокс выдал куку сессии, но по ней не вернул данные аккаунта. " +
+                    "Пробую довести вход окном браузера.");
+
                 Program.Logger.Warn($"[вход] {Username}: куку получил, но Роблокс по ней аккаунт не " +
                     "вернул (my/account/json) — пробую браузером");
                 return false;
@@ -460,10 +831,18 @@ namespace RBX_Alt_Manager.Classes
             if (R.Status == 400 || R.Status == 401 ||
                 (R.Status == 403 && string.IsNullOrEmpty(R.ChallengeType) && R.ErrorCode >= 0))
             {
+                string Said = string.IsNullOrEmpty(R.ErrorMessage) ? "сообщения Роблокса не было" : "«" + R.ErrorMessage + "»";
+
                 Program.Logger.Error($"[вход] {Username}: Роблокс отказал в самих данных - HTTP " +
                     $"{R.Status}{(R.ErrorCode >= 0 ? " code=" + R.ErrorCode : "")} " +
-                    $"{(string.IsNullOrEmpty(R.ErrorMessage) ? "без сообщения" : "«" + R.ErrorMessage + "»")}; " +
+                    $"{(string.IsNullOrEmpty(R.ErrorMessage) ? "без сообщения" : Said)}; " +
                     "браузер тут не поможет");
+
+                NotifyUser(Username, "Роблокс не принял эти данные",
+                    $"Сказал HTTP {R.Status}" + (R.ErrorCode >= 0 ? $" (код {R.ErrorCode})" : "") + $": {Said}\n\n" +
+                    "Окно браузера тут ничего не меняет: тот же запрос даст тот же ответ. " +
+                    "Проверьте логин и пароль.");
+
                 return true;
             }
 
@@ -471,9 +850,32 @@ namespace RBX_Alt_Manager.Classes
             return false;
         }
 
+        /// <summary>
+        /// Одна реплика человеку о том, что вход не удался. Молча проигрывать отказ в пути,
+        /// где человек нажал кнопку и ждёт аккаунт в списке, — самый скверный вариант:
+        /// в журнале запись есть, на экране нет ничего.
+        /// </summary>
+        private void NotifyUser(string Username, string Title, string Message)
+        {
+            if (!Interactive) return;
+
+            try
+            {
+                Program.Logger.Info($"[вход {Username}] показываю человеку: {Title} — {Message.Replace("\n", " ")}");
+                MessageBox.Show(Message, Title + " — " + Username, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch (Exception x) { Program.Logger.Warn($"[вход {Username}] окно показать не вышло: {x.Message}"); }
+        }
+
         public async Task LoginTask(Page page, string Username = "", string Password = "")
         {
             page.RequestFinished += Page_RequestFinished;
+            page.Request += Page_Request;
+
+            BeginLoginTrace(Username);
+            TraceLogin($"окно открыто на {page.Url}; профиль " +
+                $"«{(ActiveProfile != null ? Path.GetFileName(ActiveProfile) : "неизвестен")}»" +
+                $"{(string.IsNullOrEmpty(ActiveProxyHost) ? ", прокси нет" : ", прокси " + ActiveProxyHost)}");
 
             // The persistent profile may still hold a valid Roblox session from a previous run,
             // which would make /login redirect to /home and the login form never appear. Wipe the
@@ -486,9 +888,22 @@ namespace RBX_Alt_Manager.Classes
                     await page.DeleteCookieAsync(AuthCookies.Select(c => new CookieParam { Name = c.Name, Domain = c.Domain, Path = c.Path }).ToArray());
                     await page.GoToAsync("https://roblox.com/login", new NavigationOptions { Timeout = 60000 });
                     Program.Logger.Info("Cleared leftover session cookies from the persistent browser profile.");
+                    TraceLogin($"убрал старых сессионных кук: {AuthCookies.Count}, страница открыта заново");
                 }
             }
             catch (Exception ex) { Program.Logger.Warn($"[AccountBrowser] Could not clear stale session cookies: {ex.Message}"); }
+
+            // Значения сессионных кук ДО входа. Дальше признаком удачного входа служит «появилась
+            // .ROBLOSECURITY, которой не было», а не конкретный POST на auth.roblox.com/v2/login: по
+            // POST удачный вход ловился только когда его сделали паролем. Одноразовый код, passkey или
+            // вход по QR уходят на другие адреса (/v2/login/verification, v1/passkey/FinishAuthentication)
+            // — аккаунт молча не добавлялся, и в журнале не было ни строки.
+            await SnapshotSessionCookiesAsync(page);
+
+            // Дальше за этим окном следит WatchLoginCompletionAsync — до новой куки, до закрытия окна
+            // или до таймаута. Здесь её не ждём: человек печатает медленно, а кнопка «Добавить» должна
+            // остаться живой — с заевшим окном хочется открыть второе, а не ждать чужого таймаута.
+            _ = Task.Run(() => WatchLoginCompletionAsync(page));
 
             // If an anti-bot challenge is already on screen (very risky IP), the modal blocks the
             // form - wait for it to be solved before filling anything.
@@ -496,42 +911,195 @@ namespace RBX_Alt_Manager.Classes
 
             await page.EvaluateExpressionAsync(@"document.body.classList.remove(""light-theme"");document.body.classList.add(""dark-theme"");");
 
+            JObject Form = await ScreenStateAsync(page, UsernameField, PasswordField);
+
+            if (Form != null)
+            {
+                // Вариант страницы входа пишется в журнал всегда: Роблокс держит два разных макета
+                // (новый «Sign in» и старый «Login to Roblox» с Quick Sign-in), и по этой записи видно,
+                // какую именно страницу поймал этот профиль.
+                Program.Logger.Info($"[AccountBrowser] Страница входа: {DescribeScreenState(Form)}");
+                TraceLogin("страница: " + DescribeScreenState(Form));
+            }
+
+            if (string.IsNullOrEmpty(Username) || string.IsNullOrEmpty(Password))
+            {
+                // Данные не передали: форму оставляем для ручного ввода, аккаунт добавит
+                // WatchLoginCompletionAsync по новой сессионной куке. Раньше здесь вместо этого
+                // писалось «Login fields could not be filled reliably (user: True, pass: True)» —
+                // ложная ошибка, потому что пустые поля считались заполненными «по определению».
+                Program.Logger.Info("[AccountBrowser] Логин и пароль не переданы — форма открыта для ручного ввода, " +
+                    "за окончанием входа слежу отдельно");
+                return;
+            }
+
             try
             {
-                bool FilledUser = string.IsNullOrEmpty(Username) || (await FillFieldAsync(page, UsernameField, Username)) == Username;
-                bool FilledPass = string.IsNullOrEmpty(Password) || (await FillFieldAsync(page, "#login-password, input[name='password'], input[type='password']", Password)) == Password;
+                bool FilledUser = (await FillFieldAsync(page, UsernameField, Username)) == Username;
+                bool FilledPass = (await FillFieldAsync(page, PasswordField, Password)) == Password;
 
-                if (FilledUser && FilledPass && !string.IsNullOrEmpty(Username) && !string.IsNullOrEmpty(Password))
+                if (!FilledUser || !FilledPass)
                 {
-                    await Task.Delay(300);
-
-                    // Final pre-submit check: React re-renders are not on a fixed schedule, so even
-                    // a field that was stable a moment ago can get wiped right before the click.
-                    // Re-verify both fields and re-fill anything that got wiped (by now React is
-                    // fully hydrated, so the refill will stick).
-                    if (await ReadFieldAsync(page, UsernameField) != Username)
-                        await FillFieldAsync(page, UsernameField, Username);
-                    if (await ReadFieldAsync(page, "#login-password, input[name='password'], input[type='password']") != Password)
-                        await FillFieldAsync(page, "#login-password, input[name='password'], input[type='password']", Password);
-                    await Task.Delay(300);
-
-                    if (await ReadFieldAsync(page, UsernameField) == Username && await ReadFieldAsync(page, "#login-password, input[name='password'], input[type='password']") == Password)
-                    {
-                        await SubmitLoginAsync(page);
-
-                        // Anti-bot (PerimeterX/HUMAN) can challenge the login: a captcha modal shows up
-                        // and the login POST is rejected until the challenge is passed - the frontend's
-                        // "An unknown error occurred. Please try again." is exactly this case. Wait for
-                        // the challenge to be solved (manually in the window, or by the Nopecha extension
-                        // if one is installed in the 'extension' folder), retrying the submit in between.
-                        await WaitForLoginCompletionAsync(page, Username, Password);
-                    }
-                    else
-                        Program.Logger.Error($"Login fields could not be kept filled before submit (user=\"{await ReadFieldAsync(page, UsernameField)}\", pass={(await ReadFieldAsync(page, PasswordField))?.Length ?? 0} chars) - login NOT submitted");
+                    Program.Logger.Error($"Login fields could not be filled reliably (user: {FilledUser}, pass: {FilledPass}) - login not submitted");
+                    TraceLogin($"поля не заполнены (user: {FilledUser}, pass: {FilledPass}) — вход не отправлен");
+                    return;
                 }
-                else Program.Logger.Error($"Login fields could not be filled reliably (user: {FilledUser}, pass: {FilledPass}) - login not submitted");
+
+                await Task.Delay(300);
+
+                // Final pre-submit check: React re-renders are not on a fixed schedule, so even
+                // a field that was stable a moment ago can get wiped right before the click.
+                // Re-verify both fields and re-fill anything that got wiped (by now React is
+                // fully hydrated, so the refill will stick).
+                if (await ReadFieldAsync(page, UsernameField) != Username)
+                    await FillFieldAsync(page, UsernameField, Username);
+                if (await ReadFieldAsync(page, PasswordField) != Password)
+                    await FillFieldAsync(page, PasswordField, Password);
+                await Task.Delay(300);
+
+                if (await ReadFieldAsync(page, UsernameField) == Username && await ReadFieldAsync(page, PasswordField) == Password)
+                {
+                    await SubmitLoginAsync(page);
+
+                    // Anti-bot (PerimeterX/HUMAN) can challenge the login: a captcha modal shows up
+                    // and the login POST is rejected until the challenge is passed - the frontend's
+                    // "An unknown error occurred. Please try again." is exactly this case. Wait for
+                    // the challenge to be solved (manually in the window, or by the Nopecha extension
+                    // if one is installed in the 'extension' folder), retrying the submit in between.
+                    await WaitForLoginCompletionAsync(page, Username, Password);
+                }
+                else
+                    Program.Logger.Error($"Login fields could not be kept filled before submit (user=\"{await ReadFieldAsync(page, UsernameField)}\", pass={(await ReadFieldAsync(page, PasswordField))?.Length ?? 0} chars) - login NOT submitted");
             }
-            catch (Exception ex) { Program.Logger.Error($"An exception was caught while trying to automatically log in: {ex}"); }
+            catch (Exception ex)
+            {
+                Program.Logger.Error($"An exception was caught while trying to automatically log in: {ex}");
+                TraceLogin("исключение: " + ex.GetType().Name + ": " + Short(ex.Message));
+            }
+        }
+
+        private static string Short(string Text)
+        {
+            Text = (Text ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();
+            return Text.Length <= 200 ? Text : Text.Substring(0, 200) + "…";
+        }
+
+        /// <summary>
+        /// В теле запроса входа пароль лежит открытым текстом. В журнал он попадает masking
+        /// тем же способом, что и заголовки с куками в Account.Headers: иначе смысл шифрования
+        /// AccountData.json теряется.
+        /// </summary>
+        private static string MaskPassword(string Json)
+        {
+            if (string.IsNullOrEmpty(Json)) return "<пусто>";
+
+            try
+            {
+                return Regex.Replace(Json, "(\"password\"\\s*:\\s*)\"[^\"]*\"", "$1\"***\"");
+            }
+            catch { return "<тело запроса спрятано>"; }
+        }
+
+        private async Task SnapshotSessionCookiesAsync(Page page)
+        {
+            try
+            {
+                PreLoginSessionCookies.Clear();
+
+                foreach (CookieParam C in await page.GetCookiesAsync("https://roblox.com/"))
+                    if (C.Name == ".ROBLOSECURITY") PreLoginSessionCookies.Add(C.Value);
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Сессионная кука, которой не было до входа. Она и есть признак удачного входа — каким бы
+        /// способом этот вход ни сделали (пароль, код из почты, passkey, QR).
+        /// </summary>
+        private async Task<CookieParam> NewSessionCookieAsync(Page page)
+        {
+            try
+            {
+                return (await page.GetCookiesAsync("https://roblox.com/"))
+                    .FirstOrDefault(C => C.Name == ".ROBLOSECURITY" && !string.IsNullOrEmpty(C.Value) &&
+                                         !PreLoginSessionCookies.Contains(C.Value));
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Следит за открытым окном входа до конца: до новой сессионной куки, до закрытия окна или до
+        /// таймаута. Именно этой слежки не хватало — окно стояло, а приложение больше о нём ничего не
+        /// знало: ни записей, ни результата.
+        /// </summary>
+        private async Task WatchLoginCompletionAsync(Page page)
+        {
+            const int BudgetMs = 15 * 60 * 1000;
+
+            int Waited = 0;
+
+            try
+            {
+                while (!SessionSeen && Waited < BudgetMs && browser != null && browser.IsConnected && !page.IsClosed)
+                {
+                    await Task.Delay(2000);
+                    Waited += 2000;
+
+                    CookieParam Cookie = await NewSessionCookieAsync(page);
+
+                    if (Cookie != null)
+                    {
+                        // Пароль для AccountData.json вытаскивается из тела запроса входа в
+                        // Page_RequestFinished — да этому запросу пару секунд на ответ: кука
+                        // появляется почти одновременно с ним, и без паузы аккаунт иной раз
+                        // добавлялся без пароля.
+                        await Task.Delay(3000);
+
+                        await FinishLoginAsync(Cookie, $"новая сессионная кука через {(Waited + 3) / 1000} с после открытия окна");
+                        return;
+                    }
+
+                    if (Waited % 60000 == 0)
+                    {
+                        JObject S = await ScreenStateAsync(page, UsernameField, PasswordField);
+
+                        Program.Logger.Info($"[AccountBrowser] Окно входа открыто {Waited / 60000} мин, аккаунта всё нет. " +
+                            $"Страница: {DescribeScreenState(S)}");
+                        TraceLogin($"жду дальше ({Waited / 1000} с)");
+                    }
+                }
+
+                if (SessionSeen) return;
+
+                string Why = browser == null || !browser.IsConnected || page.IsClosed
+                    ? "окно входа закрыли"
+                    : $"вышло {BudgetMs / 60000} мин ожидания";
+
+                Program.Logger.Warn($"[AccountBrowser] Вход не состоялся: {Why}. Аккаунт не добавлен. " +
+                    $"Профиль: «{(ActiveProfile != null ? Path.GetFileName(ActiveProfile) : "неизвестен")}»");
+                TraceLogin($"вход не состоялся: {Why}");
+            }
+            catch (Exception ex)
+            {
+                Program.Logger.Warn($"[AccountBrowser] Наблюдение за окном входа оборвалось: {ex.GetType().Name}: {Short(ex.Message)}");
+                TraceLogin("наблюдение оборвалось: " + ex.GetType().Name + ": " + Short(ex.Message));
+            }
+        }
+
+        /// <summary>
+        /// Добавляем аккаунт ровно один раз — неважно, кто первый заметил удачный вход: ответ запроса
+        /// входа или появившаяся кука.
+        /// </summary>
+        private async Task FinishLoginAsync(CookieParam Cookie, string Why)
+        {
+            if (SessionSeen) return;
+
+            SessionSeen = true;
+
+            Program.Logger.Info($"[AccountBrowser] Вход завершился: {Why}");
+            TraceLogin("вход завершился: " + Why);
+
+            if (Cookie != null) await AddAccount(Cookie, Why);
         }
 
         private static async Task<string> ReadFieldAsync(Page page, string selector)
@@ -561,18 +1129,45 @@ namespace RBX_Alt_Manager.Classes
                 try { el = await page.WaitForSelectorAsync(selector, new WaitForSelectorOptions { Visible = true, Timeout = 20000 }); }
                 catch { return null; }
 
+                if (el == null)
+                {
+                    Program.Logger.Warn($"[AccountBrowser] поля {selector.Split(',')[0]} на странице нет даже через 20 с " +
+                        $"(попытка {attempt + 1})");
+                    TraceLogin($"поля {selector.Split(',')[0]} нет на странице (попытка {attempt + 1})");
+                    TraceLogin("страница: " + DescribeScreenState(await ScreenStateAsync(page, selector, "#login-button")));
+                    continue;
+                }
+
                 try { await page.WaitForFunctionAsync("() => document.readyState === 'complete'", new WaitForFunctionOptions { Timeout = 15000 }); }
                 catch { }
 
+                // Поля касаемся только тогда, когда по нему действительно можно бить: у
+                // el.ClickAsync сначала идёт прокрутка элемента в область видимости, и если
+                // Роблокс закрыл форму своим оверлеем (прокрутка страницы при этом lock'нута),
+                // клик висит 180 с молча — ровно то «заедание», на которое жалуются. Поэтому
+                // сначала снимок страницы, потом настоящий клик мышью по центру поля.
+                JObject Spot = await FieldPointAsync(page, selector, FieldWaitMs);
+
+                if (Spot == null)
+                {
+                    Program.Logger.Warn($"[AccountBrowser] поле {selector} было недоступно {FieldWaitMs / 1000} с " +
+                        $"(попытка {attempt + 1}) - повторяю");
+                    TraceLogin($"поле {selector} недоступно {FieldWaitMs / 1000} с (попытка {attempt + 1})");
+                    await Task.Delay(400);
+                    continue;
+                }
+
                 try
                 {
-                    await el.ClickAsync(new PuppeteerSharp.Input.ClickOptions { Count = 3, Delay = Rng.Next(40, 110) });
+                    await ((IPage) page).Mouse.ClickAsync(Spot.Value<decimal>("cx"), Spot.Value<decimal>("cy"),
+                        new PuppeteerSharp.Input.ClickOptions { Count = 3, Delay = Rng.Next(40, 110) });
                     await Task.Delay(Rng.Next(90, 220));
 
                     if (!await IsFocusedAsync(el)) { await el.FocusAsync(); await Task.Delay(120); }
                     if (!await IsFocusedAsync(el))
                     {
                         Program.Logger.Warn($"[AccountBrowser] поле {selector} не приняло фокус (попытка {attempt + 1}) - повторяю");
+                        TraceLogin($"{selector.Split(',')[0]} не приняло фокус (попытка {attempt + 1})");
                         await Task.Delay(400);
                         continue;
                     }
@@ -655,7 +1250,32 @@ namespace RBX_Alt_Manager.Classes
                     return null;
                 }");
             }
-            catch { return null; }
+            catch { }
+
+            // Собственная задача Роблокса поверх формы. Её не видит ни первая проверка (она
+            // смотрит на URL кадров — у этого кадра URL «about:srcdoc»), ни вторая (она ищет
+            // чужие виджеты и текст основного документа — подпись задачи живёт внутри самого
+            // кадра). Замерено 03.12.2026: без этой проверки приложение стояло 180 с на клике
+            // по полю под оверлеем и в журнале не было ни строки.
+            JObject S = await ScreenStateAsync(page, UsernameField, PasswordField);
+
+            if (S == null) return null;
+
+            JArray B = S.Value<JArray>("blockers");
+
+            if (B != null && B.HasValues)
+            {
+                JObject First = B.OfType<JObject>().First();
+
+                return $"roblox-own-overlay: {First.Value<string>("sel")} {First["box"]?.ToString(Formatting.None)}, " +
+                       $"кадр «{First.Value<string>("src")}», прокрутка_lock={S.Value<bool>("locked")}" +
+                       (string.IsNullOrEmpty(NetworkChallengeSurface) ? "" : ", сеть звала {NetworkChallengeSurface}");
+            }
+
+            string InFrame = await ChallengeFrameAsync(page);
+            if (InFrame != null) return InFrame + (string.IsNullOrEmpty(NetworkChallengeSurface) ? "" : ", сеть звала " + NetworkChallengeSurface);
+
+            return null;
         }
 
         private async Task<bool> HasLoginErrorBannerAsync(Page page)
@@ -728,7 +1348,54 @@ namespace RBX_Alt_Manager.Classes
                 JObject Spot = string.IsNullOrEmpty(Raw) || Raw == "null" ? null : JObject.Parse(Raw);
 
                 if (Spot != null)
+                {
+                    Program.Logger.Info("[AccountBrowser] Пробую сам щёлкнуть по своей задаче Роблокса в основном документе");
+                    TraceLogin("щёлкаю по задаче Роблокса (основной документ)");
                     await DispatchLoginClickAsync(page, Spot.Value<decimal>("x"), Spot.Value<decimal>("y"));
+                }
+            }
+            catch { }
+
+            // Кадр с задачей Роблокса (srcdoc или challenge-сервис): кнопка живёт ВНУТРИ кадра и
+            // в основном документе её не видно. Кадр srcdoc — тот же источник, поэтому внутрь
+            // можно заглянуть через contentDocument: берём координаты кнопки внутри кадра и
+            // прибавляем сам кадр. Чужой кадр не открыть, но бить есть куда — в его центр.
+            try
+            {
+                string Raw = await page.EvaluateFunctionAsync<string>(@"() => {
+                    const norm = (x) => (x || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+                    const want = ['verify', 'verifyhuman', 'continue', 'submit', 'confirm', 'checkagain', 'imt-human', 'imhuman', 'begin', 'press', 'start'];
+                    const frames = Array.from(document.querySelectorAll('iframe[srcdoc], iframe[src*=""apis.roblox.com/challenge""], iframe[src*=""challenge"" i]'));
+                    for (const f of frames) {
+                        const outer = f.getBoundingClientRect();
+                        if (outer.width < 40 || outer.height < 24) continue;
+                        let doc = null;
+                        try { doc = f.contentDocument; } catch (e) {}
+                        if (!doc) return JSON.stringify({ x: Math.round(outer.left + outer.width / 2), y: Math.round(outer.top + outer.height / 2), how: 'центр чужого кадра' });
+                        const pool = Array.from(doc.querySelectorAll('button, [role=button], input[type=submit], input[type=button], a'));
+                        const n = pool.find((m) => {
+                            if (m.disabled) return false;
+                            const r = m.getBoundingClientRect();
+                            if (r.width < 30 || r.height < 14) return false;
+                            const cs = (m.ownerDocument.defaultView || window).getComputedStyle(m);
+                            if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) return false;
+                            return want.includes(norm(m.innerText) + norm(m.value) + norm(m.getAttribute('aria-label')));
+                        });
+                        if (!n) continue;
+                        const r = n.getBoundingClientRect();
+                        return JSON.stringify({ x: Math.round(outer.left + r.left + r.width / 2), y: Math.round(outer.top + r.top + r.height / 2), how: 'кнопка внутри кадра' });
+                    }
+                    return null;
+                }");
+
+                JObject Spot = string.IsNullOrEmpty(Raw) || Raw == "null" ? null : JObject.Parse(Raw);
+
+                if (Spot != null)
+                {
+                    Program.Logger.Info($"[AccountBrowser] Пробую сам щёлкнуть по задаче Роблокса: {Spot.Value<string>("how")}");
+                    TraceLogin($"щёлкаю по задаче Роблокса: {Spot.Value<string>("how")}");
+                    await DispatchLoginClickAsync(page, Spot.Value<decimal>("x"), Spot.Value<decimal>("y"));
+                }
             }
             catch { }
         }
@@ -759,6 +1426,11 @@ namespace RBX_Alt_Manager.Classes
             if (Url.Contains("challenges.cloudflare.com") || Url.Contains("turnstile")) return "turnstile";
             if (Url.Contains("pow-puzzle") || Url.Contains("/pow/") || Url.Contains("challenge.roblox.com")) return "roblox-challenge";
 
+            // Собственная proof-of-work задача Роблокса ходит на apis.roblox.com/challenge, а не на
+            // challenge.roblox.com. Раньше этот адрес был неизвестен, и приложение не замечало,
+            // что страницу уже закрыли задачей.
+            if (Url.Contains("apis.roblox.com/challenge") || Url.Contains("/challenge/v1/")) return "roblox-challenge-service";
+
             return null;
         }
 
@@ -783,15 +1455,24 @@ namespace RBX_Alt_Manager.Classes
                     Announced = true;
                     Program.Logger.Warn("[AccountBrowser] антибот до отправки формы: «" + Challenge + "» - пробую кликнуть чекбокс; " +
                         "не выйдет - окно браузера на рабочем столе, жмите галку там. Жду до " + (timeoutMs / 1000) + " с.");
+                    TraceLogin("антибот на странице: «" + Short(Challenge) + "», жду до " + (timeoutMs / 1000) + " с");
                 }
 
                 if (Challenge != Surface)
                 {
                     Surface = Challenge;
                     Clicks = 0;
+
+                    if (!AutoSolveCaptcha)
+                    {
+                        Program.Logger.Info("[AccountBrowser] на странице челлендж «" + Short(Challenge) +
+                            "» — это капча для рук, RAM в неё не тычет (автоклик её ломает): решите в окне браузера");
+                        TraceLogin("челлендж «" + Short(Challenge) + "»: не вмешиваюсь, жду рук");
+                    }
                 }
 
-                if (Clicks < MaxWidgetClicks && (DateTime.UtcNow - LastClick).TotalMilliseconds >= WidgetClickSpacingMs)
+                if (AutoSolveCaptcha && Clicks < MaxWidgetClicks &&
+                    (DateTime.UtcNow - LastClick).TotalMilliseconds >= WidgetClickSpacingMs)
                 {
                     Clicks++;
                     LastClick = DateTime.UtcNow;
@@ -801,6 +1482,8 @@ namespace RBX_Alt_Manager.Classes
 
                 if (Waited >= timeoutMs)
                 {
+                    Program.Logger.Warn($"[AccountBrowser] антибот не снят за {timeoutMs / 1000} с: «{Short(Challenge)}» - иду дальше как есть");
+                    TraceLogin("антибот не снят за " + (timeoutMs / 1000) + " с");
                     MarkProfileChallenged(Challenge, "челлендж не снят ещё до отправки формы");
                     return;
                 }
@@ -811,29 +1494,48 @@ namespace RBX_Alt_Manager.Classes
         }
         // После отправки формы: ждём сессионную куку. Антибот здесь не «продавливается»
         // кликами, поэтому бюджет такой: пару кликов по виджету (с паузами), затем
-        // MaxLoginReloads перезагрузок страницы логина с паузой ReloadSpacingMs (после
-        // челленджа форма остаётся висеть, и только свежая навигация даёт чистую сессию
-        // Роблокса). Бюджет кончился — останавливаемся честно, а не крутим капчу до
-        // бесконечности; профиль с незакрытым челлендпом попадает в журнал подожжённых.
+        // Перезагрузки страницы в этом цикле больше нет, и это главное изменение в поведении
+        // вокруг капчи. Замер 04.12.2026 (harness/powflow_probe.exe, настоящий Chrome без
+        // внешнего вмешательства): Роблоксов proof-of-work решает ЕГО СОБСТВЕННЫЙ скрипт на
+        // странице, около секунды, после чего цепочка той же задачи идёт дальше
+        // (proofofwork → captchav2 → chef → пусто). page.Reload обрывает эту работу и
+        // запускает цепочку с нуля — именно это и выглядит как «бесконечная капча». Поэтому
+        // теперь: виджет трогам (это то же, что делает человек), страницу не перезагружаем,
+        // а пока челлендж висит, опрашиваем страницу РЕЖЕ — proof-of-work жмёт BigInteger
+        // в основном потоке страницы, и каждый наш evaluate отнимает у него время.
+        // Бюджет ожидания кончился — останавливаемся честно; профиль с незакрытым
+        // челленджем попадает в журнал подожжённых.
         private async Task WaitForLoginCompletionAsync(Page page, string Username, string Password)
         {
-            const int TimeoutMs = 240000;
+            // Десять минут, а не четыре: капча captchav2 теперь решает РУКАМИ человек в окне,
+            // RAM в неё не тычется и страницу не перезагружает — ему нужно просто дожить до
+            // куки сессии, не мешая стороне.
+            const int TimeoutMs = 600000;
 
             int Waited = 0, Retried = 0, Reloads = 0, Clicks = 0;
             bool Announced = false;
             string Surface = null;
-            DateTime LastClick = DateTime.MinValue, LastReload = DateTime.MinValue, LastBanner = DateTime.MinValue;
+            DateTime LastClick = DateTime.MinValue, LastQuiet = DateTime.MinValue, LastBanner = DateTime.MinValue;
+
+            // Пауза между опросами страницы. Пока челленджа нет — 1.5 с, чтобы не пропустить
+            // куку сессии. Пока висит — 10 с: допрашивать страницу каждые полторы секунды
+            // означает вырывать у её же proof-of-work основной поток (замерено: его задача
+            // считается ~1 с подряд, а не по кусочкам).
+            int PauseMs = 1500;
 
             try
             {
                 while (Waited < TimeoutMs)
                 {
-                    await Task.Delay(1500);
-                    Waited += 1500;
+                    await Task.Delay(PauseMs);
+                    Waited += PauseMs;
 
-                    if ((await page.GetCookiesAsync("https://roblox.com/")).Any(c => c.Name == ".ROBLOSECURITY"))
+                    // Не «любая .ROBLOSECURITY», а та, которой не было до входа: старое значение
+                    // этого профиля не должно выдаваться за свежий вход.
+                    if (await NewSessionCookieAsync(page) != null)
                     {
                         Program.Logger.Info($"Login completed in {Waited / 1000}s, session cookie received.");
+                        TraceLogin($"сессия получена через {Waited / 1000} с после отправки");
                         return;
                     }
 
@@ -846,6 +1548,7 @@ namespace RBX_Alt_Manager.Classes
                             Announced = true;
                             Program.Logger.Warn("[AccountBrowser] на странице логина челлендж «" + Challenge + "» - " +
                                 "клик по чекбоксу пробую сам, не возьмёт - жму руками в окне браузера; FunCaptcha решается только с ключом NopechaKey.");
+                            TraceLogin("после отправки на странице челлендж: «" + Short(Challenge) + "»");
                         }
 
                         if (Challenge != Surface)
@@ -854,7 +1557,8 @@ namespace RBX_Alt_Manager.Classes
                             Clicks = 0;
                         }
 
-                        if (Clicks < MaxWidgetClicks && (DateTime.UtcNow - LastClick).TotalMilliseconds >= WidgetClickSpacingMs)
+                        if (AutoSolveCaptcha && Clicks < MaxWidgetClicks &&
+                            (DateTime.UtcNow - LastClick).TotalMilliseconds >= WidgetClickSpacingMs)
                         {
                             Clicks++;
                             LastClick = DateTime.UtcNow;
@@ -863,17 +1567,22 @@ namespace RBX_Alt_Manager.Classes
                             continue;
                         }
 
-                        if (Reloads < MaxLoginReloads && (DateTime.UtcNow - LastReload).TotalMilliseconds >= ReloadSpacingMs)
+                        PauseMs = 10000;
+
+                        // Страницу НЕ перезагружаем: см. комментарий к методу. Раз в минуту
+                        // честно говорим, что ждём и почему не мешаем.
+                        if ((DateTime.UtcNow - LastQuiet).TotalMilliseconds >= 60000)
                         {
-                            Reloads++;
-                            LastReload = DateTime.UtcNow;
-                            Program.Logger.Warn($"[AccountBrowser] челлендж «{Challenge}» кликом не снимается - перезагружаю страницу логина " +
-                                $"(перезагрузка {Reloads}/{MaxLoginReloads}, дальше нужен свежий профиль или решатель)");
-                            await ReloadAndResubmitAsync(page, Username, Password);
+                            LastQuiet = DateTime.UtcNow;
+                            Program.Logger.Info($"[AccountBrowser] челлендж «{Challenge}» висит {Waited / 1000} с — страницу не трогаю, " +
+                                $"опрос режу до {PauseMs / 1000} с: proof-of-work считает собственный скрипт Роблокса");
+                            TraceLogin($"челлендж висит {Waited / 1000} с, не вмешиваюсь");
                         }
 
                         continue;
                     }
+
+                    PauseMs = 1500;
 
                     if (Retried < 2 && (DateTime.UtcNow - LastBanner).TotalMilliseconds >= 15000 && await HasLoginErrorBannerAsync(page))
                     {
@@ -1028,6 +1737,34 @@ namespace RBX_Alt_Manager.Classes
             }
         }
 
+        // Роблокс поднимает свою proof-of-work задачу запросами к apis.roblox.com/challenge
+        // (в 2026-м — /challenge/v1/continue). По одному такому запросу видно, что страницу
+        // закрыли задачей, ещё до того как догадаешься разглядывать кадры: раньше приложение
+        // молча ждало куку, а в журнале не было ни строки про то, что произошло.
+        private void Page_Request(object sender, RequestEventArgs e)
+        {
+            try
+            {
+                if (!ReferenceEquals(sender, page)) return;
+
+                string Url = e.Request?.Url;
+                if (Url == null || NetworkChallengeSurface != null) return;
+
+                string Surface = SurfaceOfUrl(Url);
+                if (Surface == null) return;
+
+                NetworkChallengeSurface = Surface;
+
+                // Сам по себе этот запрос ещё ничего не значит: Роблокс зовёт свой
+                // challenge-сервис и когда задача решается молча, без окна. Важно обратное —
+                // если после него форма оказалась закрыта, мы теперь это видим.
+                Program.Logger.Info($"[AccountBrowser] Роблокс зовёт свой антибот-сервис «{Surface}» ({Url.Split('?')[0]}) — " +
+                    "само по себе это нормально, задача может решиться и без окна");
+                TraceLogin($"роблоксовский антибот-запрос: {Surface}");
+            }
+            catch { }
+        }
+
         private async void Page_RequestFinished(object sender, RequestEventArgs e)
         {
             try
@@ -1039,6 +1776,26 @@ namespace RBX_Alt_Manager.Classes
                 // the roblox.com login redirect chain.
                 var Response = e.Request.Response;
 
+                // Ответ страницы входа пишется всегда, а не только когда он 200: 403 с
+                // «Неверное имя пользователя или пароль» и 403 от антибота выглядят одинаково
+                // для пользователя («окно стоит, ничего не происходит»), и без этой записи их
+                // нечем различить.
+                // Только те запросы, которыми кончается сам вход. Страница логина при загрузке
+                // сама дёргает v1/passkey/StartAuthentication — это не попытка войти, и писать
+                // про неё «ответ на вход» значит врать в журнале.
+                if (Url.Host == "auth.roblox.com" && e.Request.Method == HttpMethod.Post &&
+                    (Url.AbsolutePath == "/v2/login" || Url.AbsolutePath == "/v2/signup" ||
+                     Url.AbsolutePath.StartsWith("/v2/login/", StringComparison.OrdinalIgnoreCase) ||
+                     Url.AbsolutePath.Contains("two-step-verification") ||
+                     Url.AbsolutePath.IndexOf("passkey/finishauthentication", StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    int Code = Response != null ? (int) Response.Status : 0;
+
+                    Program.Logger.Info($"[AccountBrowser] Ответ на вход: {Url.AbsolutePath} -> HTTP {Code}, " +
+                        $"данные запроса: {Short(MaskPassword(e.Request.PostData?.ToString()))}");
+                    TraceLogin($"ответ входа: {Url.AbsolutePath} -> HTTP {Code}");
+                }
+
                 if (Response != null && Response.Status == HttpStatusCode.OK && e.Request.Method == HttpMethod.Post && Url.Host == "auth.roblox.com")
                 {
                     if ((Url.AbsolutePath == "/v2/login" || Url.AbsolutePath == "/v2/signup") && e.Request.PostData != null && Utilities.TryParseJson((string)e.Request.PostData, out JObject LoginData))
@@ -1047,17 +1804,22 @@ namespace RBX_Alt_Manager.Classes
                             Password = password;
 
                         if ((await page.GetCookiesAsync("https://roblox.com/")).FirstOrDefault(Cookie => Cookie.Name == ".ROBLOSECURITY") is CookieParam Cookie)
-                            await AddAccount(Cookie);
+                            await FinishLoginAsync(Cookie, $"ответ на {Url.AbsolutePath}");
                     }
                     else if (Regex.IsMatch(Url.AbsolutePath, "/users/[0-9]+/two-step-verification/login") && (await page.GetCookiesAsync("https://roblox.com/")).FirstOrDefault(Cookie => Cookie.Name == ".ROBLOSECURITY") is CookieParam Cookie)
-                        await AddAccount(Cookie);
+                        await FinishLoginAsync(Cookie, "вход через двухфакторную проверку");
                 }
             }
             catch (Exception x) { Program.Logger.Error($"Page_RequestFinished error: {x.Message}"); }
         }
 
-        private async Task AddAccount(CookieParam SecurityToken)
+        private async Task AddAccount(CookieParam SecurityToken, string Why = null)
         {
+            AccountAdded = true;
+
+            Program.Logger.Info($"[AccountBrowser] Добавляю аккаунт по входу ({Why ?? "источник не указан"})");
+            TraceLogin("аккаунт добавлен в список");
+
             if (Proxy == null)
                 AccountManager.AddAccount(SecurityToken.Value, Password);
             else
@@ -1233,6 +1995,12 @@ namespace RBX_Alt_Manager.Classes
         // Порядок слотов: родной слот аккаунта (на нём уже есть репутация пары IP+профиль),
         // затем свободные по возрастанию числа челленджей, и лишь в самом конце — всё остальное,
         // чтобы у запуска был шанс вместо мгновенного отказа.
+        //
+        // Для входа «Добавить аккаунт» (Index < 0) родного слота нет. Раньше он считался как
+        // chrome-profile-0, и каждый новый вход начинался с одного и того же слота — пока тот
+        // не наберёт 5 челленджей. То есть Роблокс попадал на уже подожжённый профиль, а
+        // чистые слоты не использовались. Теперь незнакомый вход идёт по возрастанию числа
+        // челленджей.
         static List<string> ProfileCandidates(int Index, bool InstalledChromeEngine)
         {
             Dictionary<string, int> Trust = LoadProfileTrust();
@@ -1251,7 +2019,7 @@ namespace RBX_Alt_Manager.Classes
             bool AllBurned = All.All(d => Burns(d) >= BurnedProfileLimit);
             string Home = ProfileDirFor(Index, InstalledChromeEngine);
 
-            if (AllBurned || Burns(Home) < BurnedProfileLimit) Order.Add(Home);
+            if (Index >= 0 && (AllBurned || Burns(Home) < BurnedProfileLimit)) Order.Add(Home);
 
             lock (ProfilesGate)
             {

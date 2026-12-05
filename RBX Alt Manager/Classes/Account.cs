@@ -1202,6 +1202,11 @@ namespace RBX_Alt_Manager
         {
             if (Response == null) return "<null>";
 
+            // Список заголовков бывает null и сам по себе (обрванное соединение, ответ без
+            // тела). Select на null ронял весь процесс: FATAL ArgumentNullException
+            // 02.12.2026 21:37 — GetCSRFToken -> CheckPin -> LogOutOfOtherSessions.
+            if (Response.Headers == null) return "<заголовков нет>";
+
             // Mask credential-bearing headers: the authdebug log used to contain full
             // .ROBLOSECURITY cookies and rbx-authentication-ticket values in plaintext,
             // defeating the AccountData.json encryption.

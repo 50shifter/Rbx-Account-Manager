@@ -239,7 +239,8 @@ namespace RBX_Alt_Manager.Classes
                                 return Res;
                             }
 
-                            Attestation = await SolveProofOfWorkAsync(Http, Res.ChallengeMeta, Csrf, Say, Ct);
+                            Attestation = await SolveProofOfWorkAsync(Http, Res.ChallengeMeta,
+                                Res.ChallengeId, Csrf, Say, Ct);
 
                             if (string.IsNullOrEmpty(Attestation))
                             {
@@ -266,7 +267,7 @@ namespace RBX_Alt_Manager.Classes
         /// Причина отказа всегда в логе, с настоящими ответами сервера.
         /// </summary>
         private static async Task<string> SolveProofOfWorkAsync(HttpClient Http, string MetaB64,
-            string Csrf, Action<string> Say, CancellationToken Ct, int BudgetSec = 120)
+            string ChallengeId, string Csrf, Action<string> Say, CancellationToken Ct, int BudgetSec = 120)
         {
             string SessionId;
 
@@ -297,7 +298,8 @@ namespace RBX_Alt_Manager.Classes
 
             foreach (string Url in PuzzleUrls)
             {
-                string Raw;
+                string Raw;      // только тело ответа: именно его разбирает ParsePuzzle
+                string Shown;    // то же с кодом статуса впереди — только для журнала
                 HttpStatusCode Status;
 
                 try
@@ -305,7 +307,8 @@ namespace RBX_Alt_Manager.Classes
                     using (HttpResponseMessage Resp = await Http.GetAsync(Url, Ct))
                     {
                         Status = Resp.StatusCode;
-                        Raw = (int)Resp.StatusCode + " " + await Resp.Content.ReadAsStringAsync();
+                        Raw = await Resp.Content.ReadAsStringAsync() ?? "";
+                        Shown = (int)Status + " " + Raw;
                     }
                 }
                 catch (Exception x)
@@ -314,12 +317,17 @@ namespace RBX_Alt_Manager.Classes
                     continue;
                 }
 
-                LastRaw = Raw;
+                // Сюда же попал статус: разбор получал строку «200 {"puzzleType":…}»,
+                // Newtonsoft читал число 200 как готовый JSON и ругался «Additional text
+                // encountered … position 4» на настоящую, успешно выданную задачу (замер
+                // 04.12.2026, 02:09 —Roblox отдал 200 с puzzleType/artifacts, а мы сказали
+                // «задача не выдана» и ушли в браузер). Тело и подпись журнала — разные строки.
+                LastRaw = Shown;
 
                 string Err;
                 if (ParsePuzzle(Raw, out N, out A, out T, out Err)) break;
 
-                Say("задача не выдана (" + Url.Split('?')[1] + "): " + Cut(Raw, 240) +
+                Say("задача не выдана (" + Url.Split('?')[1] + "): " + Cut(Shown, 240) +
                     (string.IsNullOrEmpty(Err) ? "" : " · " + Err));
                 N = A = null; T = 0;
             }
@@ -414,6 +422,22 @@ namespace RBX_Alt_Manager.Classes
 
             Say("принято, redemptionToken " + Token.Length + " Б");
 
+            // Решение принято — но это только первая ступень той же задачи. Веб-клиент Роблокса
+            // всегда добирает её вызовом challenge/v1/continue (снят 04.12.2026 живым браузером:
+            // proofofwork → captchav2 → chef → пусто). Без него повторный POST входа отвечает
+            // «Challenge failed to authorize request» при уже выданном redemptionToken
+            // (замер 05.12.2026 тем же кодом), и задача выглядит нерешаемой, хотя решена.
+            string Next = await ContinueChallengeAsync(Http, ChallengeId, SessionId, Token, Csrf, Say, Ct);
+
+            if (Next == null) return null;
+
+            if (Next.Length > 0)
+            {
+                Say("Роблокс открыл следующую ступень той же задачи: «" + Next +
+                    "» — её чистым HTTP не решить, нужно окно браузера");
+                return null;
+            }
+
             return Convert.ToBase64String(Encoding.UTF8.GetBytes(
                 new JObject { ["redemptionToken"] = Token, ["sessionId"] = SessionId }.ToString(Formatting.None)));
         }
@@ -427,7 +451,12 @@ namespace RBX_Alt_Manager.Classes
             BigInteger X = BigInteger.Parse(ADec, CultureInfo.InvariantCulture) % N;
             const int Chunk = 2048;
 
-            for (long Done = 0; Done < T; Done += Chunk)
+            // Счётчик ведёт ТОЛЬКО внутренний цикл: наружный обязан инкрементироваться сам,
+            // иначе Done уходит на Done + Chunk + Chunk и возведений делается ровно половина.
+            // На этом и спотыкались: при T=400000 считали 200000, Роблокс отвечал
+            // «answerCorrect:false, IncorrectAnswer» (замер 04.12.2026 03:40), и задача
+            // казалась нерешаемой, хотя арифметика в комментарии правильная.
+            for (long Done = 0; Done < T;)
             {
                 Ct.ThrowIfCancellationRequested();
                 long Stop = Math.Min(T, Done + Chunk);
@@ -440,6 +469,75 @@ namespace RBX_Alt_Manager.Classes
 
         /// <summary>Поля ищу синонимами: Роблокс имеет право переименовать их в следующем
         /// релизе, и тогда в логе должен оказаться настоящий ответ, а не «непонятно, что считать».</summary>
+        /// <summary>
+        /// Закрывает выданную задачу: POST /challenge/v1/continue с тем же challengeId и
+        /// вложенной строкой {"redemptionToken":…,"sessionId":…} в challengeMetadata — форма
+        /// снята с настоящего веб-клиента. Возвращает тип СЛЕДУЮЩЕЙ ступени этой же задачи
+        /// ('' — цепочка закрыта, вход можно повторять) либо null, если вызов не удался.
+        /// </summary>
+        private static async Task<string> ContinueChallengeAsync(HttpClient Http, string ChallengeId,
+            string SessionId, string Token, string Csrf, Action<string> Say, CancellationToken Ct)
+        {
+            if (string.IsNullOrEmpty(ChallengeId))
+            {
+                Say("в ответе на вход не было challengeId — закрыть задачу нечем");
+                return null;
+            }
+
+            string Body = new JObject
+            {
+                ["challengeId"] = ChallengeId,
+                ["challengeType"] = "proofofwork",
+                ["challengeMetadata"] = new JObject
+                {
+                    ["redemptionToken"] = Token,
+                    ["sessionId"] = SessionId,
+                }.ToString(Formatting.None),
+            }.ToString(Formatting.None);
+
+            string Reply; int Status;
+
+            try
+            {
+                using (HttpRequestMessage Msg = new HttpRequestMessage(HttpMethod.Post,
+                    Gateway + "/challenge/v1/continue?urlLocale=en_us")
+                {
+                    Content = new StringContent(Body, Encoding.UTF8, "application/json"),
+                })
+                {
+                    if (!string.IsNullOrEmpty(Csrf)) Msg.Headers.TryAddWithoutValidation("x-csrf-token", Csrf);
+
+                    using (HttpResponseMessage Resp = await Http.SendAsync(Msg, Ct))
+                    {
+                        Status = (int) Resp.StatusCode;
+                        Reply = await Resp.Content.ReadAsStringAsync();
+                    }
+                }
+            }
+            catch (Exception x)
+            {
+                Say("continue не ушёл: " + x.Message);
+                return null;
+            }
+
+            try
+            {
+                JObject Root = JObject.Parse(Reply);
+                string Next = (string) Root["challengeType"] ?? "";
+
+                Say("continue ответил HTTP " + Status + ", следующая ступень: " +
+                    (Next.Length == 0 ? "пусто — задача закрыта, вход можно повторять" : "«" + Next + "»"));
+
+                return Next;
+            }
+            catch (Exception x)
+            {
+                Say("ответ continue не разбирается (HTTP " + Status + "): " + Cut(Reply, 200) +
+                    " · " + x.Message);
+                return null;
+            }
+        }
+
         private static bool ParsePuzzle(string Raw, out string N, out string A, out long T, out string Error)
         {
             N = null; A = null; T = 0; Error = null;

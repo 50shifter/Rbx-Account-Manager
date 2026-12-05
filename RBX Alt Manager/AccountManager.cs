@@ -687,7 +687,13 @@ namespace RBX_Alt_Manager
                 {
                     AccountsList.Add(account);
 
-                    Instance.RefreshView(account);
+                    // Факт 05.12.2026 23:57: аккаунт добавился в AccountsList и сохранился,
+                    // но строки в списке не появилось. Причина: RefreshView(account) вызывает
+                    // только UpdateObject — в ObjectListView это перерисовка УЖЕ существующей
+                    // модели, новой строки она не создаёт. Для нового аккаунта просим полную
+                    // пересборку: список держит живой ссылки на AccountsList, BuildList()
+                    // перечитывает его (тот же путь, что загрузка при запуске).
+                    Instance.RefreshView();
                 }
 
                 SaveAccounts(true);
@@ -1415,9 +1421,36 @@ namespace RBX_Alt_Manager
         {
             if (PuppeteerSupported)
             {
+                // Данные спрашиваем здесь, а не в окне Roblox. С логином и паролем вход — это
+                // один POST к auth.roblox.com: аккаунт появляется в списке за секунду, и в этом
+                // пути нет ни профиля Chrome, ни задач «verify you are human», ни пузырей про
+                // флаги командной строки. Окно браузера остаётся запасом: кнопка «Через
+                // браузер» и тот же путь открывается сам, если Роблокс попросит человека.
+                Forms.LoginPrompt Prompt = new Forms.LoginPrompt();
+
+                if (Prompt.ShowDialog(this) != DialogResult.OK)
+                {
+                    Program.Logger.Info("[Add] Окно «Добавить аккаунт» закрыли без входа — ничего не делаю");
+                    return;
+                }
+
+                bool ViaBrowser = Prompt.ViaBrowser;
+                string User = Prompt.Username, Password = Prompt.Password;
+
                 Add.Enabled = false;
 
-                try { await new AccountBrowser().Login(); }
+                // Сама попытка входа тоже должна быть видна в журнале: без этой строки нельзя
+                // отличить «кнопку не нажимали» от «нажали, и вход встал».
+                Program.Logger.Info("[Add] Нажали «Добавить» — " +
+                    (ViaBrowser ? $"для «{User}» просят окно браузера"
+                                : $"вход «{User}» запросом к Роблоксу, без окна") +
+                    $" (движок на случай окна: {(AccountBrowser.ResolveInstalledChrome() != null ? "установленный Chrome" : "Chrome for Testing")})");
+
+                try
+                {
+                    await new AccountBrowser { Interactive = true }
+                        .Login(ViaBrowser ? "" : User, ViaBrowser ? "" : Password);
+                }
                 catch (Exception x)
                 {
                     Program.Logger.Error($"[Add_Click] An error was encountered attempting to login: {x}");

@@ -110,7 +110,13 @@
     <Prefer32Bit>true</Prefer32Bit>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="CefSharp, Version=109.1.110.0, Culture=neutral, PublicKeyToken=40c4b6fc221f4138, processorArchitecture=MSIL">
+        <Reference Include="Microsoft.Web.WebView2.Core, Version=1.0.4191.47, Culture=neutral, processorArchitecture=MSIL">
+      <HintPath>..\packages\Microsoft.Web.WebView2.1.0.4191.47\lib\net462\Microsoft.Web.WebView2.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="Microsoft.Web.WebView2.WinForms, Version=1.0.4191.47, Culture=neutral, processorArchitecture=MSIL">
+      <HintPath>..\packages\Microsoft.Web.WebView2.1.0.4191.47\lib\net462\Microsoft.Web.WebView2.WinForms.dll</HintPath>
+    </Reference>
+<Reference Include="CefSharp, Version=109.1.110.0, Culture=neutral, PublicKeyToken=40c4b6fc221f4138, processorArchitecture=MSIL">
       <HintPath>..\packages\CefSharp.Common.109.1.110\lib\net452\CefSharp.dll</HintPath>
     </Reference>
     <Reference Include="CefSharp.Core, Version=109.1.110.0, Culture=neutral, PublicKeyToken=40c4b6fc221f4138, processorArchitecture=MSIL">
@@ -369,6 +375,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Classes\Account.cs" />
+    <Compile Include="Classes\WebView2Login.cs" />
     <Compile Include="Classes\AccountRenderer.cs">
       <SubType>Component</SubType>
     </Compile>
@@ -490,6 +497,9 @@
     </Compile>
     <Compile Include="Forms\ImportForm.Designer.cs">
       <DependentUpon>ImportForm.cs</DependentUpon>
+    </Compile>
+    <Compile Include="Forms\LoginPrompt.cs">
+      <SubType>Form</SubType>
     </Compile>
     <Compile Include="Classes\IniFile.cs" />
     <Compile Include="Classes\ProductInfo.cs" />
@@ -772,5 +782,8 @@
       </EmbeddedResource>
     </ItemGroup>
     <Message Importance="high" Text="PREGEN: pre-compiled resources in $(_PreGenOutDir), built-in resgen skipped" />
+  </Target>
+  <Target Name="CopyWebView2Loader" AfterTargets="Build">
+    <Copy SourceFiles="..\packages\Microsoft.Web.WebView2.1.0.4191.47\build\native\x86\WebView2Loader.dll" DestinationFolder="$(OutDir)" ContinueOnError="true" />
   </Target>
 </Project>
