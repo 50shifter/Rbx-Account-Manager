@@ -759,10 +759,29 @@ namespace RBX_Alt_Manager.Classes
                 try
                 {
                     Account Added = AccountManager.AddAccount(R.Cookie, Password);
+
+                    // Проверка не прошла — куку не выбрасываем: лок /not-approved обычно
+                    // снимается за десятки секунд (факт 07.12.2026: Quicfr0755 дважды отбит,
+                    // третий заход тем же логином прошёл). Ждём и повторяем.
+                    for (int Try = 1; Try <= 2 && Added == null; Try++)
+                    {
+                        TraceLogin("Роблокс пока не принял куку сессию по данным аккаунта (видимо, лок /not-approved) — повтор через 15 с…");
+                        await Task.Delay(15000);
+                        Added = AccountManager.AddAccount(R.Cookie, Password);
+                    }
+
+                    if (Added == null)
+                    {
+                        // Лок не снялся — добавляем без проверки именем из диалога: кука и
+                        // пароль сохраняются, данные подтянутся при следующем удачном добавлении.
+                        TraceLogin("Роблокс всё ещё не отдаёт данные аккаунта по куке — добавляю без проверки (кука и пароль сохранятся, данные подтянутся при следующем добавлении)");
+                        Added = AccountManager.AddAccount(R.Cookie, Password, null, Username);
+                    }
+
                     if (Added != null)
                     {
                         TraceLogin("аккаунт добавлен в список: " + Added.Username + " (ID " + Added.UserID + ")");
-                        Program.Logger.Info($"[вход] WebView2: аккаунт {Added.Username} добавлен в RAM, cookie {R.Cookie.Length} Б");
+                        Program.Logger.Info($"[вход] WebView2: аккаунт {Added.Username} добавлен в RAM, cookie {R.Cookie.Length} Б" + (Added.UserID < 0 ? " (без проверки — аккаунт локен)" : ""));
                     }
                     else
                     {

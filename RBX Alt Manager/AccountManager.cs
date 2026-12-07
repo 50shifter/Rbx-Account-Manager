@@ -663,7 +663,13 @@ namespace RBX_Alt_Manager
         public void UpdateAccountView(Account account) =>
             AccountsView.InvokeIfRequired(() => AccountsView.UpdateObject(account));
 
-        public static Account AddAccount(string SecurityToken, string Password = "", string AccountJSON = null)
+        // HintUsername — имя, введённое в диалоге добавления (внутри куки его нет).
+        // Добавление без проверки (факт 07.12.2026, Quicfr0755): my/account/json иногда не
+        // отдаёт данные залокленному аккаунту (/not-approved — кука при этом живая, лок
+        // снимается за десятки секунд). Если проверка не прошла и задан HintUsername —
+        // добавляем аккаунт с этим именем (UserID = -1 «неизвестен»), а не выбрасываем
+        // куку. Без имени — прежнее поведение: вернуть null.
+        public static Account AddAccount(string SecurityToken, string Password = "", string AccountJSON = null, string HintUsername = null)
         {
             Account account = new Account(SecurityToken, AccountJSON);
 
@@ -698,6 +704,45 @@ namespace RBX_Alt_Manager
 
                 SaveAccounts(true);
 
+                return account;
+            }
+
+            // Проверка не прошла (Valid=false). С именем из диалога — добавляем без проверки.
+            if (!string.IsNullOrEmpty(HintUsername))
+            {
+                Account exists = AccountsList.AsReadOnly().FirstOrDefault(acc => acc.Username.Equals(HintUsername, StringComparison.OrdinalIgnoreCase));
+
+                if (exists != null)
+                {
+                    // Имя уже в списке: проверенный аккаунт не трогаем; незаverified —
+                    // меняем куку/пароль на новые (повторное добавление аккаунт не теряет).
+                    if (exists.UserID > 0)
+                        return exists;
+
+                    exists.SecurityToken = SecurityToken;
+                    exists.Password = Password;
+                    exists.LastUse = DateTime.Now;
+
+                    SaveAccounts(true);
+                    Instance.RefreshView(exists);
+
+                    Program.Logger.Warn($"[добавление] {exists.Username}: кука заменена, проверка по-прежнему не проходит (аккаунт, видимо, ещё локен).");
+                    return exists;
+                }
+
+                account.Username = HintUsername;
+                account.UserID = -1; // неизвестен: проверка данных не вернула
+                account.LastUse = DateTime.Now;
+                account.Password = Password;
+
+                AccountsList.Add(account);
+
+                SaveAccounts(true);
+
+                // Полная пересборка — новая модель (см. коммент в проверенной ветке).
+                Instance.RefreshView();
+
+                Program.Logger.Info($"[добавление] {HintUsername}: добавлен без проверки — my/account/json не вернул данные (аккаунт, видимо, локен /not-approved); UserID=-1, кука сохранена (длина {SecurityToken.Length}).");
                 return account;
             }
 
