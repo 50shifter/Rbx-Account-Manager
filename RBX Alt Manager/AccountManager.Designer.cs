@@ -67,6 +67,7 @@ namespace RBX_Alt_Manager
             this.ShowDetailsToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.getAuthenticationTicketToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.copySecurityTokenToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
+            this.exportCookiesToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.copyRbxplayerLinkToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.copyAppLinkToolStripMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.HideUsernamesCheckbox = new System.Windows.Forms.CheckBox();
@@ -86,7 +87,6 @@ namespace RBX_Alt_Manager
             this.DefaultEncryptionButton = new System.Windows.Forms.Button();
             this.PasswordEncryptionButton = new System.Windows.Forms.Button();
             this.JobID = new RBX_Alt_Manager.Classes.BorderedTextBox();
-            this.DonateButton = new System.Windows.Forms.Button();
             this.AccountsView = new RBX_Alt_Manager.Classes.GaplessListView();
             this.Username = ((BrightIdeasSoftware.OLVColumn)(new BrightIdeasSoftware.OLVColumn()));
             this.AccountAlias = ((BrightIdeasSoftware.OLVColumn)(new BrightIdeasSoftware.OLVColumn()));
@@ -271,10 +271,11 @@ namespace RBX_Alt_Manager
             this.ShowDetailsToolStripMenuItem,
             this.getAuthenticationTicketToolStripMenuItem,
             this.copySecurityTokenToolStripMenuItem,
+            this.exportCookiesToolStripMenuItem,
             this.copyRbxplayerLinkToolStripMenuItem,
             this.copyAppLinkToolStripMenuItem});
             this.AccountsStrip.Name = "contextMenuStrip1";
-            this.AccountsStrip.Size = new System.Drawing.Size(209, 290);
+            this.AccountsStrip.Size = new System.Drawing.Size(209, 312);
             // 
             // addAccountsToolStripMenuItem
             // 
@@ -432,6 +433,13 @@ namespace RBX_Alt_Manager
             this.copySecurityTokenToolStripMenuItem.Size = new System.Drawing.Size(208, 22);
             this.copySecurityTokenToolStripMenuItem.Text = "Копировать токен безопасности";
             this.copySecurityTokenToolStripMenuItem.Click += new System.EventHandler(this.copySecurityTokenToolStripMenuItem_Click);
+            // 
+            // exportCookiesToolStripMenuItem
+            // 
+            this.exportCookiesToolStripMenuItem.Name = "exportCookiesToolStripMenuItem";
+            this.exportCookiesToolStripMenuItem.Size = new System.Drawing.Size(208, 22);
+            this.exportCookiesToolStripMenuItem.Text = "Экспортировать куки";
+            this.exportCookiesToolStripMenuItem.Click += new System.EventHandler(this.exportCookiesToolStripMenuItem_Click);
             // 
             // copyRbxplayerLinkToolStripMenuItem
             // 
@@ -625,19 +633,6 @@ namespace RBX_Alt_Manager
             this.JobID.TabIndex = 2;
             this.SaveTooltip.SetToolTip(this.JobID,"Job ID — уникальный идентификатор каждого сервера Roblox.\r\nСюда же можно вставить ссылку на приватный сервер.");
             this.JobID.Click += new System.EventHandler(this.JobID_Click);
-            // 
-            // DonateButton
-            // 
-            this.DonateButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
-            this.DonateButton.FlatAppearance.BorderSize = 0;
-            this.DonateButton.Image = global::RBX_Alt_Manager.Properties.Resources.donation;
-            this.DonateButton.ImageAlign = System.Drawing.ContentAlignment.BottomRight;
-            this.DonateButton.Location = new System.Drawing.Point(750, 6);
-            this.DonateButton.Name = "DonateButton";
-            this.DonateButton.Size = new System.Drawing.Size(24, 24);
-            this.DonateButton.TabIndex = 1001;
-            this.DonateButton.UseVisualStyleBackColor = true;
-            this.DonateButton.Click += new System.EventHandler(this.DonateButton_Click);
             // 
             // AccountsView
             // 
@@ -1056,7 +1051,6 @@ namespace RBX_Alt_Manager
             this.Controls.Add(this.HistoryIcon);
             this.Controls.Add(this.ConfigButton);
             this.Controls.Add(this.LaunchNexus);
-            this.Controls.Add(this.DonateButton);
             this.Controls.Add(this.EditTheme);
             this.Controls.Add(this.SaveToAccount);
             this.Controls.Add(this.OpenBrowser);
@@ -1132,6 +1126,7 @@ namespace RBX_Alt_Manager
         private System.Windows.Forms.ToolStripMenuItem copyRbxplayerLinkToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem copyUsernameToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem copySecurityTokenToolStripMenuItem;
+        private System.Windows.Forms.ToolStripMenuItem exportCookiesToolStripMenuItem;
         private System.Windows.Forms.Button BrowserButton;
         private System.Windows.Forms.Button ArgumentsB;
         private System.Windows.Forms.Label CurrentPlace;
@@ -1156,7 +1151,6 @@ namespace RBX_Alt_Manager
         private System.Windows.Forms.Button EditTheme;
         private System.Windows.Forms.ToolStripMenuItem groupsToolStripMenuItem;
         private System.Windows.Forms.ToolStripMenuItem infoToolStripMenuItem1;
-        private System.Windows.Forms.Button DonateButton;
         private System.Windows.Forms.Button LaunchNexus;
         private System.Windows.Forms.ToolStripMenuItem copyPasswordToolStripMenuItem;
         private System.Windows.Forms.Button ConfigButton;

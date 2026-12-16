@@ -33,7 +33,6 @@ namespace RBX_Alt_Manager.Forms
         {
             this.components = new System.ComponentModel.Container();
             this.SettingsLayoutPanel = new System.Windows.Forms.FlowLayoutPanel();
-            this.AutoUpdateCB = new System.Windows.Forms.CheckBox();
             this.AsyncJoinCB = new System.Windows.Forms.CheckBox();
             this.DelayLabel = new System.Windows.Forms.Label();
             this.LaunchDelayNumber = new System.Windows.Forms.NumericUpDown();
@@ -79,7 +78,6 @@ namespace RBX_Alt_Manager.Forms
             this.MaxFPSValue = new System.Windows.Forms.NumericUpDown();
             this.OverrideWithCustomCB = new System.Windows.Forms.CheckBox();
             this.CustomClientSettingsDialog = new System.Windows.Forms.OpenFileDialog();
-            this.ForceUpdateButton = new System.Windows.Forms.Button();
             this.SettingsLayoutPanel.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.LaunchDelayNumber)).BeginInit();
             ((System.ComponentModel.ISupportInitialize)(this.MaxRecentGamesNumber)).BeginInit();
@@ -96,7 +94,6 @@ namespace RBX_Alt_Manager.Forms
             // 
             // SettingsLayoutPanel
             // 
-            this.SettingsLayoutPanel.Controls.Add(this.AutoUpdateCB);
             this.SettingsLayoutPanel.Controls.Add(this.AsyncJoinCB);
             this.SettingsLayoutPanel.Controls.Add(this.DelayLabel);
             this.SettingsLayoutPanel.Controls.Add(this.LaunchDelayNumber);
@@ -120,18 +117,6 @@ namespace RBX_Alt_Manager.Forms
             this.SettingsLayoutPanel.Padding = new System.Windows.Forms.Padding(12);
             this.SettingsLayoutPanel.Size = new System.Drawing.Size(303, 334);
             this.SettingsLayoutPanel.TabIndex = 0;
-            // 
-            // AutoUpdateCB
-            // 
-            this.AutoUpdateCB.AutoSize = true;
-            this.SettingsLayoutPanel.SetFlowBreak(this.AutoUpdateCB, true);
-            this.AutoUpdateCB.Location = new System.Drawing.Point(15, 15);
-            this.AutoUpdateCB.Name = "AutoUpdateCB";
-            this.AutoUpdateCB.Size = new System.Drawing.Size(115, 17);
-            this.AutoUpdateCB.TabIndex = 0;
-            this.AutoUpdateCB.Text = "Проверить обновления";
-            this.AutoUpdateCB.UseVisualStyleBackColor = true;
-            this.AutoUpdateCB.CheckedChanged += new System.EventHandler(this.AutoUpdateCB_CheckedChanged);
             // 
             // AsyncJoinCB
             // 
@@ -599,7 +584,6 @@ namespace RBX_Alt_Manager.Forms
             this.MiscellaneousFlowPanel.Controls.Add(this.FPSCapLabel);
             this.MiscellaneousFlowPanel.Controls.Add(this.MaxFPSValue);
             this.MiscellaneousFlowPanel.Controls.Add(this.OverrideWithCustomCB);
-            this.MiscellaneousFlowPanel.Controls.Add(this.ForceUpdateButton);
             this.MiscellaneousFlowPanel.Dock = System.Windows.Forms.DockStyle.Fill;
             this.MiscellaneousFlowPanel.Location = new System.Drawing.Point(3, 3);
             this.MiscellaneousFlowPanel.Name = "MiscellaneousFlowPanel";
@@ -720,16 +704,6 @@ namespace RBX_Alt_Manager.Forms
             this.CustomClientSettingsDialog.FileName = "ClientAppSettings.json";
             this.CustomClientSettingsDialog.Filter = "Json Files|*.json|All Files|*.*";
             // 
-            // ForceUpdateButton
-            // 
-            this.ForceUpdateButton.Location = new System.Drawing.Point(15, 84);
-            this.ForceUpdateButton.Name = "ForceUpdateButton";
-            this.ForceUpdateButton.Size = new System.Drawing.Size(269, 23);
-            this.ForceUpdateButton.TabIndex = 16;
-            this.ForceUpdateButton.Text = "Обновить принудительно";
-            this.ForceUpdateButton.UseVisualStyleBackColor = true;
-            this.ForceUpdateButton.Click += new System.EventHandler(this.ForceUpdateButton_Click);
-            // 
             // SettingsForm
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(6F, 13F);
@@ -764,7 +738,6 @@ namespace RBX_Alt_Manager.Forms
 #endregion
 
         private System.Windows.Forms.FlowLayoutPanel SettingsLayoutPanel;
-        private System.Windows.Forms.CheckBox AutoUpdateCB;
         private System.Windows.Forms.CheckBox AsyncJoinCB;
         private System.Windows.Forms.CheckBox SavePasswordCB;
         private System.Windows.Forms.CheckBox DisableAgingAlertCB;
@@ -810,6 +783,5 @@ namespace RBX_Alt_Manager.Forms
         private System.Windows.Forms.NumericUpDown PresenceUpdateRateNum;
         private System.Windows.Forms.OpenFileDialog CustomClientSettingsDialog;
         private System.Windows.Forms.CheckBox AutoCookieRefreshCB;
-        private System.Windows.Forms.Button ForceUpdateButton;
     }
 }

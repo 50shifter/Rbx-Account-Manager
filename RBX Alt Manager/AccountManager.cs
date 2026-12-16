@@ -122,7 +122,6 @@ namespace RBX_Alt_Manager
             Watcher = IniSettings.Section("Watcher");
             Prompts = IniSettings.Section("Prompts");
 
-            if (!General.Exists("CheckForUpdates")) General.Set("CheckForUpdates", "true");
             if (!General.Exists("AccountJoinDelay")) General.Set("AccountJoinDelay", "8");
             if (!General.Exists("AsyncJoin")) General.Set("AsyncJoin", "false");
             if (!General.Exists("DisableAgingAlert")) General.Set("DisableAgingAlert", "false");
@@ -838,59 +837,6 @@ namespace RBX_Alt_Manager
             if (General.Get<bool>("HideUsernames"))
                 HideUsernamesCheckbox.Checked = true;
 
-            if (General.Get<bool>("CheckForUpdates"))
-            {
-                Task.Run(() =>
-                {
-                    try
-                    {
-                        ServicePointManager.Expect100Continue = true;
-                        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls12;
-
-                        WebClient WC = new WebClient();
-                        Assembly assembly = Assembly.GetExecutingAssembly();
-                        FileVersionInfo fvi = FileVersionInfo.GetVersionInfo(assembly.Location);
-                        WC.Headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/95.0.4638.54 Safari/537.36";
-                        string Releases = WC.DownloadString("https://api.github.com/repos/ic3w0lf22/Roblox-Account-Manager/releases/latest");
-                        Match match = Regex.Match(Releases, @"""tag_name"":\s*""?([^""]+)");
-
-                        if (match.Success)
-                        {
-                            string Current = fvi.FileVersion.TrimEnd('.', '0').Replace(".", string.Empty);
-                            string New = match.Groups[1].Value.TrimEnd('.', '0').Replace(".", string.Empty);
-
-                            if (Current.Length > New.Length)
-                                New = New.PadRight(Current.Length, '0');
-                            else if (New.Length > Current.Length)
-                                Current = Current.PadRight(New.Length, '0');
-
-                            if (double.TryParse(New, out double NV) && double.TryParse(Current, out double CV) && NV > CV)
-                            {
-                                bool ShouldUpdate = Utilities.YesNoPrompt("Roblox Account Manager", "An update is available", "Would you like to update now?");
-
-                                if (ShouldUpdate)
-                                {
-                                    File.WriteAllBytes(AFN, File.ReadAllBytes(Application.ExecutablePath));
-                                    Process.Start(AFN, "-update");
-                                    Environment.Exit(1);
-                                    //if (File.Exists(AFN))
-                                    //{
-                                    //    Process.Start(AFN, "skip");
-                                    //    Environment.Exit(1);
-                                    //}
-                                    //else
-                                    //{
-                                    //    MessageBox.Show("Автообновление не скачано — зайдите на страницу github и скачайте последний релиз.");
-                                    //    Process.Start("https://github.com/ic3w0lf22/Roblox-Account-Manager/releases");
-                                    //}
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                });
-            }
-
             if (!General.Get<bool>("DisableAgingAlert"))
                 Username.Renderer = new AccountRenderer();
 
@@ -948,7 +894,6 @@ namespace RBX_Alt_Manager
             PlaceID.AutoCompleteSource = AutoCompleteSource.CustomSource;
 
             Task.Run(LoadRecentGames);
-            Task.Run(RobloxProcess.UpdateMatches);
 
             if (General.Get<bool>("ShuffleJobId"))
                 ShuffleIcon_Click(null, EventArgs.Empty);
@@ -1947,6 +1892,100 @@ namespace RBX_Alt_Manager
             Clipboard.SetText(string.Join("\n", Tokens));
         }
 
+        // Куки выбранных аккаунтов, либо всех (с подтверждением), если ничего не выбрано.
+        // Форматы: RAM json, Netscape cookies.txt, по одной куке на строку (последний понимает импорт «По куки»).
+        private void exportCookiesToolStripMenuItem_Click(object sender, EventArgs e)
+        {
+            List<Account> accounts;
+
+            if (AccountsView.SelectedObjects.Count > 0)
+            {
+                accounts = AccountsView.SelectedObjects.Cast<Account>().ToList();
+            }
+            else
+            {
+                if (AccountsList.Count == 0)
+                {
+                    MessageBox.Show("В списке нет аккаунтов.");
+                    return;
+                }
+
+                if (MessageBox.Show("Аккаунты не выбраны.\nЭкспортировать куки всех аккаунтов из списка?", "Экспорт куки", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
+
+                accounts = AccountsList;
+            }
+
+            List<Account> WithCookies = accounts.Where(acc => !string.IsNullOrEmpty(acc.SecurityToken)).ToList();
+
+            if (WithCookies.Count == 0)
+            {
+                MessageBox.Show("У выбранных аккаунтов нет куки.");
+                return;
+            }
+
+            using (SaveFileDialog dialog = new SaveFileDialog())
+            {
+                dialog.Title = "Экспорт куки";
+                dialog.Filter = "Файл RAM (json)|*.json|Cookies.txt (Netscape)|*.txt|Куки построчно (txt)|*.txt";
+                // Без расширения: диалог сам добавит расширение выбранного фильтра.
+                dialog.FileName = "RAM-cookies-" + DateTime.Now.ToString("yyyy-MM-dd");
+
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                try
+                {
+                    string Content;
+
+                    if (dialog.FilterIndex == 1)
+                    {
+                        Content = JsonConvert.SerializeObject(new
+                        {
+                            exportedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                            source = "Roblox Account Manager",
+                            accounts = WithCookies.Select(acc => new
+                            {
+                                username = acc.Username,
+                                userId = acc.UserID,
+                                alias = acc.Alias,
+                                group = acc.Group,
+                                cookie = acc.SecurityToken,
+                            }).ToList(),
+                        }, Formatting.Indented);
+                    }
+                    else if (dialog.FilterIndex == 2)
+                    {
+                        StringBuilder builder = new StringBuilder();
+
+                        builder.Append("# Экспорт Roblox Account Manager: ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")).Append('\n');
+                        builder.Append("# Формат Netscape cookies.txt; срок годности RAM не хранит (0 = сессия).\n");
+
+                        foreach (Account acc in WithCookies)
+                            builder.Append(".roblox.com\tTRUE\t/\tTRUE\t0\t.ROBLOSECURITY\t").Append(acc.SecurityToken).Append('\n');
+
+                        Content = builder.ToString();
+                    }
+                    else
+                    {
+                        // Ровно те строки, что ожидает ImportForm (split по '\n').
+                        Content = string.Join("\n", WithCookies.Select(acc => acc.SecurityToken));
+                    }
+
+                    File.WriteAllText(dialog.FileName, Content, new UTF8Encoding(false));
+
+                    Program.Logger.Info($"[экспорт куки] {WithCookies.Count} аккаунт(ов) -> {dialog.FileName} (формат {dialog.FilterIndex})");
+
+                    MessageBox.Show($"Экспортировано куки: {WithCookies.Count}\nФайл: {dialog.FileName}", "Экспорт куки", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch (Exception x)
+                {
+                    Program.Logger.Warn($"[экспорт куки] сбой: {x.Message}");
+                    MessageBox.Show($"Не удалось экспортировать куки:\n{x.Message}", "Экспорт куки", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
         private void copyUsernameToolStripMenuItem_Click(object sender, EventArgs e)
         {
             List<string> Usernames = new List<string>();
@@ -2354,9 +2393,6 @@ namespace RBX_Alt_Manager
             MessageBox.Show("Roblox Account Manager, автор ic3w0lf, лицензия GNU GPLv3.", "Roblox Account Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
 
         private void groupsToolStripMenuItem_Click(object sender, EventArgs e) => Classes.GroupManager.ShowHelp();
-
-        private void DonateButton_Click(object sender, EventArgs e) =>
-            Process.Start("https://ic3w0lf22.github.io/donate.html");
 
         private void ConfigButton_Click(object sender, EventArgs e)
         {

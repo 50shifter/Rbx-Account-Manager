@@ -97,7 +97,6 @@ namespace RBX_Alt_Manager.Forms
             this.AutoCloseCB = new System.Windows.Forms.CheckBox();
             this.HelpPage = new System.Windows.Forms.TabPage();
             this.label7 = new System.Windows.Forms.Label();
-            this.NexusDocsButton = new System.Windows.Forms.Button();
             this.label6 = new System.Windows.Forms.Label();
             this.NexusDL = new System.Windows.Forms.Button();
             this.label5 = new System.Windows.Forms.Label();
@@ -968,7 +967,6 @@ namespace RBX_Alt_Manager.Forms
             // HelpPage
             // 
             this.HelpPage.Controls.Add(this.label7);
-            this.HelpPage.Controls.Add(this.NexusDocsButton);
             this.HelpPage.Controls.Add(this.label6);
             this.HelpPage.Controls.Add(this.NexusDL);
             this.HelpPage.Controls.Add(this.label5);
@@ -988,17 +986,6 @@ namespace RBX_Alt_Manager.Forms
             this.label7.Size = new System.Drawing.Size(346, 39);
             this.label7.TabIndex = 5;
             this.label7.Text = resources.GetString("label7.Text");
-            // 
-            // NexusDocsButton
-            // 
-            this.NexusDocsButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
-            this.NexusDocsButton.Location = new System.Drawing.Point(92, 337);
-            this.NexusDocsButton.Name = "NexusDocsButton";
-            this.NexusDocsButton.Size = new System.Drawing.Size(97, 23);
-            this.NexusDocsButton.TabIndex = 4;
-            this.NexusDocsButton.Text = "Документация";
-            this.NexusDocsButton.UseVisualStyleBackColor = true;
-            this.NexusDocsButton.Click += new System.EventHandler(this.NexusDocsButton_Click);
             // 
             // label6
             // 
@@ -1137,7 +1124,6 @@ namespace RBX_Alt_Manager.Forms
         private System.Windows.Forms.Label label5;
         private System.Windows.Forms.Label label4;
         private System.Windows.Forms.Label label6;
-        private System.Windows.Forms.Button NexusDocsButton;
         private System.Windows.Forms.Label label7;
         private System.Windows.Forms.ContextMenuStrip ACStrip;
         private System.Windows.Forms.ToolStripMenuItem removeToolStripMenuItem;

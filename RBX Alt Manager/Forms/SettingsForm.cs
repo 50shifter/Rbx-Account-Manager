@@ -23,7 +23,6 @@ namespace RBX_Alt_Manager.Forms
 
         private void SettingsForm_Load(object sender, EventArgs e)
         {
-            AutoUpdateCB.Checked = AccountManager.General.Get<bool>("CheckForUpdates");
             AsyncJoinCB.Checked = AccountManager.General.Get<bool>("AsyncJoin");
             LaunchDelayNumber.Value = AccountManager.General.Get<decimal>("AccountJoinDelay");
             SavePasswordCB.Checked = AccountManager.General.Get<bool>("SavePasswords");
@@ -80,14 +79,6 @@ namespace RBX_Alt_Manager.Forms
         }
 
         #region General
-
-        private void AutoUpdateCB_CheckedChanged(object sender, EventArgs e)
-        {
-            if (!SettingsLoaded) return;
-
-            AccountManager.General.Set("CheckForUpdates", AutoUpdateCB.Checked ? "true" : "false");
-            AccountManager.IniSettings.Save("RAMSettings.ini");
-        }
 
         private void AsyncJoinCB_CheckedChanged(object sender, EventArgs e)
         {
@@ -358,16 +349,6 @@ namespace RBX_Alt_Manager.Forms
                 Remove();
             
             AccountManager.IniSettings.Save("RAMSettings.ini");
-        }
-
-        private void ForceUpdateButton_Click(object sender, EventArgs e)
-        {
-            if (!Utilities.YesNoPrompt("Автообновление", "Are you sure you want to update?", "", false)) return;
-
-            string AFN = Path.Combine(Directory.GetCurrentDirectory(), "Auto Update.exe");
-            File.WriteAllBytes(AFN, File.ReadAllBytes(Application.ExecutablePath));
-            Process.Start(AFN, "-update");
-            Environment.Exit(1);
         }
 
         #endregion

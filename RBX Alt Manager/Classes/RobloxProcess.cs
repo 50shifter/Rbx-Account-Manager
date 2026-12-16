@@ -2,7 +2,6 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -26,10 +25,8 @@ namespace RBX_Alt_Manager.Classes
 
         const string TimestampRegex = @"[\d+\-]+T[\d+:]+\.\w+Z,[\d.+]+,\w+,\d+[\s+]?";
 
-        // The dictionary reference is swapped atomically by UpdateMatches so reader
-        // threads never observe a half-updated state (the old code removed/added entries
-        // on a thread-pool thread while the timer thread read them).
-        private static volatile Dictionary<string, string> Matches = new Dictionary<string, string>{
+        // Built-in log-parsing regexes; no runtime download (same as Resources/WatcherRegexMatches.txt).
+        private static readonly Dictionary<string, string> Matches = new Dictionary<string, string>{
             { "DataModelInit", @"\[FLog::UGCGameController\] UGCGameController, initialized DataModel\((\w+)\)" },
             { "DataModelInit2", @"\[FLog::SurfaceController\] SurfaceController\[_:1\]::start dataModel\((\w+)\)" },
             { "DataModelStop", @"\[FLog::UGCGameController\] UGCGameController::leave \(blocking:\d+\) dataModel\((\w+)\)" },
@@ -39,40 +36,6 @@ namespace RBX_Alt_Manager.Classes
             { "ReturnToApp2", @"\[FLog::SingleSurfaceApp\] returnToLuaApp: \.\.\. App has been initialized, returning from game\." }
         };
 
-        private static readonly object MatchesLock = new object();
-
-        public static async void UpdateMatches()
-        {
-            try
-            {
-                using (HttpClient Client = new HttpClient())
-                {
-                    string MatchList = await Client.GetStringAsync("https://github.com/ic3w0lf22/Roblox-Account-Manager/raw/master/RBX%20Alt%20Manager/Resources/WatcherRegexMatches.txt");
-
-                    // Start from the embedded defaults so a key missing from the remote file
-                    // can never turn into a KeyNotFoundException on the reader thread.
-                    Dictionary<string, string> NewMatches = new Dictionary<string, string>(Matches);
-
-                    foreach (string Line in MatchList.Split('\n'))
-                    {
-                        int Split = Line.IndexOf('='); if (Split < 0) continue;
-
-                        string Name = Line.Substring(0, Split).Trim();
-                        string Value = Line.Substring(Split + 1).Trim();
-
-                        if (Name.Length == 0 || Value.Length == 0) continue;
-
-                        NewMatches[Name] = Value;
-                    }
-
-                    lock (MatchesLock) Matches = NewMatches; // atomic swap
-                }
-            }
-            catch (Exception exception)
-            {
-                Program.Logger.Error($"Couldn't update \"Matches\" dictionary: {exception}");
-            }
-        }
 
         public RobloxProcess(Process process)
         {

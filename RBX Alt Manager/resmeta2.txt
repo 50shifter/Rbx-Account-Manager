@@ -5,7 +5,6 @@ CCRI: obj\Release\pregen\GameControl.resources | LN=[RBX_Alt_Manager.Classes.Gam
 CCRI: obj\Release\pregen\MissingAssets.resources | LN=[RBX_Alt_Manager.Forms.MissingAssets.resources]
 CCRI: obj\Release\pregen\RecentGamesForm.resources | LN=[RBX_Alt_Manager.Forms.RecentGamesForm.resources]
 CCRI: obj\Release\pregen\SettingsForm.resources | LN=[RBX_Alt_Manager.Forms.SettingsForm.resources]
-CCRI: obj\Release\pregen\Updater.resources | LN=[Auto_Update.Updater.resources]
 CCRI: obj\Release\pregen\AccountControl.resources | LN=[RBX_Alt_Manager.Forms.AccountControl.resources]
 CCRI: obj\Release\pregen\AccountFields.resources | LN=[RBX_Alt_Manager.AccountFields.resources]
 CCRI: obj\Release\pregen\AccountManager.resources | LN=[RBX_Alt_Manager.AccountManager.resources]
