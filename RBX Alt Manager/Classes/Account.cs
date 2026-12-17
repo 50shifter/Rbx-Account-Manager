@@ -926,10 +926,10 @@ namespace RBX_Alt_Manager
                 if (!AllowPublicJoin && !FollowUser && !JoinVIP && !JobGuidRegex.IsMatch(JobID ?? string.Empty))
                     return PublicJoinBlocked($"The resolved launch target ({AuthDebug.Trunc(JobID, 120)}) is not a specific server.", $"Place: {PlaceID}");
 
-                // Мультизапуск: мьютекс-арматор перепроверяется прямо перед стартом
-                // клиента. Если при запуске RAM игра была открыта и мьютекс не достался,
-                // здесь он освобождён и подхватывается без «щёлкни галкой off/on».
-                // Если игра до сих пор открыта — вызов ничего не меняет (как раньше).
+                // Multi-launch: the mutex arbiter is rechecked right before launching the
+                // client. If RAM started while the game was open and the mutex was not
+                // acquired, it is released here and picked up without toggling the setting.
+                // If the game is still open, the call changes nothing (same as before).
                 try { AccountManager.Instance?.UpdateMultiRoblox(); } catch { }
 
                 double LaunchTime = Math.Floor((DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds * 1000);
@@ -1209,10 +1209,10 @@ namespace RBX_Alt_Manager
         {
             if (Response == null) return "<null>";
 
-            // Список заголовков бывает null и сам по себе (обрванное соединение, ответ без
-            // тела). Select на null ронял весь процесс: FATAL ArgumentNullException
-            // 02.12.2026 21:37 — GetCSRFToken -> CheckPin -> LogOutOfOtherSessions.
-            if (Response.Headers == null) return "<заголовков нет>";
+            // The headers list can be null on its own (dropped connection, response without
+            // a body). Selecting over null crashed the whole process (FATAL
+            // ArgumentNullException in GetCSRFToken -> CheckPin -> LogOutOfOtherSessions).
+            if (Response.Headers == null) return "<no headers>";
 
             // Mask credential-bearing headers: the authdebug log used to contain full
             // .ROBLOSECURITY cookies and rbx-authentication-ticket values in plaintext,

@@ -1,4 +1,4 @@
-using RBX_Alt_Manager.Classes;
+﻿using RBX_Alt_Manager.Classes;
 using System;
 using System.Drawing;
 using System.Windows.Forms;
@@ -6,14 +6,9 @@ using System.Windows.Forms;
 namespace RBX_Alt_Manager.Forms
 {
     /// <summary>
-    /// Окно «Добавить аккаунт». Данные нужны только чтобы отправить их на auth.roblox.com
-    /// обычным POST-ом (RobloxHttpLogin) — аккаунт появляется в списке без окна браузера,
-    /// без «verify you are human» и без пузырей про флаги командной строки.
-    ///
-    /// «Через браузер» — тот же путь, что был раньше: настоящее окно Roblox, где вход доводит
-    /// человек. Нужен он в трёх случаях, которые HTTP-запрос не решает: Роблокс попросил
-    /// картинку-задачу (captcha, а не доказательство работы), аккаунт с двухшаговой проверкой,
-    /// или вход через passkey/QR.
+    /// Окно «Добавить аккаунт». Логин и пароль подставляются в форму входа встроенного
+    /// браузера (WebView2). Кнопка «Через браузер» открывает то же окно без подстановки:
+    /// челленджи, двухшаговую проверку и passkey пользователь проходит сам.
     /// </summary>
     internal sealed class LoginPrompt : Form
     {
@@ -21,7 +16,7 @@ namespace RBX_Alt_Manager.Forms
         private readonly BorderedTextBox PasswordBox = new BorderedTextBox();
         private readonly Label Notice = new Label();
 
-        /// <summary>Просили войти окном браузера, а не запросом.</summary>
+        /// <summary>Открыть окно входа без подстановки логина и пароля.</summary>
         public bool ViaBrowser { get; private set; }
 
         public string Username => LoginBox.Text.Trim();
@@ -63,8 +58,8 @@ namespace RBX_Alt_Manager.Forms
             Notice.Top = Y;
             Notice.Width = 298;
             Notice.Height = 34;
-            Notice.Text = "Вход делается запросом к Роблоксу, без окна браузера. Если Роблокс " +
-                          "попросит подтвердить, что вы человек, окно откроется само.";
+            Notice.Text = "Вход откроется в окне встроенного браузера. Если Роблокс попросит " +
+                          "проверку или код из письма — сделайте это в окне.";
             Controls.Add(Notice);
             Y += 44;
 

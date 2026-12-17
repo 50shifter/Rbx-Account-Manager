@@ -17,29 +17,20 @@ using Yove.Proxy;
 namespace RBX_Alt_Manager.Classes
 {
     /// <summary>
-    /// Вход в Roblox чистым HTTP, без браузера и без CDP — порт способа из RobloxKeeper
-    /// (HttpLogin.cs + ProofOfWork.cs), где он работает.
-    ///
-    /// Почему это нужно здесь: браузерный путь спотыкается о саму страницу логина — Роблокс
-    /// выдаёт на ней «Verify you are human», разметка страницы к тому же сменилась, и кнопка
-    /// отправки больше не находится. Сам же запрос логина в этой проверке не участвует:
-    /// auth.roblox.com/v2/login вместо виджета отвечает 403 с тройкой заголовков
-    /// rblx-challenge-{id,type,metadata}, где type=proofofwork, а доказательство работы
-    /// считается на стороне клиента за секунды (RSA time-lock: A^(2^T) mod N).
-    ///
-    /// Поток ровно тот, что делает страница: CSRF-токен снимается с собственного 403
-    /// (отдельного эндпоинта нет) → POST /v2/login {ctype, cvalue, password} → если затребовали
-    /// доказательство работы, берём задачу из /proof-of-work-service/v1/pow-puzzle, считаем,
-    /// везём решение обратно → повторяем POST уже с тройкой challenge-заголовков. Тот же
-    /// HttpClient = те же куки и тот же прокси: сессия доказательства работы привязана к
-    /// клиенту, который её получил.
+    /// Вход в Roblox чистым HTTP, без браузера и CDP (порт из RobloxKeeper: HttpLogin.cs +
+    /// ProofOfWork.cs). Поток повторяет то, что делает страница логина: CSRF-токен снимается
+    /// с ответа 403 (отдельного эндпоинта нет) → POST /v2/login {ctype, cvalue, password} →
+    /// при 403 с заголовками rblx-challenge-{id,type,metadata} (type=proofofwork) задача
+    /// берётся из /proof-of-work-service/v1/pow-puzzle, считается (RSA time-lock:
+    /// A^(2^T) mod N) и возвращается тем же POST с challenge-заголовками. Тот же HttpClient —
+    /// те же куки и прокси: сессия proof-of-work привязана к клиенту, который её получил.
     /// </summary>
     internal static class RobloxHttpLogin
     {
         private const string AuthHost = "https://auth.roblox.com";
         private const string LoginUrl = AuthHost + "/v2/login";
 
-        // Базовый адрес их шлюза: страница берёт его из window.Roblox.EnvironmentUrls.apiGatewayUrl.
+        // Адрес API-шлюза; страница берёт его из window.Roblox.EnvironmentUrls.apiGatewayUrl.
         private const string Gateway = "https://apis.roblox.com";
 
         public sealed class Result
@@ -69,8 +60,8 @@ namespace RBX_Alt_Manager.Classes
             }
         }
 
-        /// <summary>Один вход. ProxyLine — строка из proxies.txt в том же формате, что читает
-        /// браузерный путь (пусто или null — напрямую, с IP машины).</summary>
+        /// <summary>Один вход. ProxyLine — строка из proxies.txt в том же формате, что и
+        /// браузерный путь (пусто или null — подключение напрямую).</summary>
         public static async Task<Result> LoginAsync(string Username, string Password, string ProxyLine,
             Action<string> Log = null, CancellationToken Ct = default(CancellationToken))
         {
@@ -106,10 +97,9 @@ namespace RBX_Alt_Manager.Classes
             using (Handler)
             using (HttpClient Http = new HttpClient(Handler) { Timeout = TimeSpan.FromSeconds(45) })
             {
-                // UA берём из реально установленного Chrome и урезанной формы, которую Chrome шлёт
-                // сам (Chrome/<мажор>.0.0.0). Зашивать версию в код нельзя: она обязана
-                // соответствовать тому, что на машине. Если Chrome не найден — лучше без UA, чем
-                // с выдуманным: несуществующая версия сама по себе сигнал бота.
+                // UA берётся из установленного Chrome в форме, которую Chrome отправляет сам
+                // (Chrome/<мажор>.0.0.0). Версию нельзя зашивать в код: она должна совпадать
+                // с машиной, выдуманная версия — сигнал бота. Если Chrome не найден, UA не ставится.
                 string UA = ChromeUserAgent();
 
                 if (UA.Length > 0) Http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", UA);
@@ -119,9 +109,9 @@ namespace RBX_Alt_Manager.Classes
                 Http.DefaultRequestHeaders.TryAddWithoutValidation("Origin", "https://www.roblox.com");
                 Http.DefaultRequestHeaders.TryAddWithoutValidation("Referer", "https://www.roblox.com/login");
 
-                // Поля взяты не из догадок, а из их же ReactLogin.js: {ctype, cvalue, password, …}.
-                // Поля «username» сервер не знает вовсе — оттого и бывает code=3
-                // «Username and Password are required» на запросе, где с CSRF всё в порядке.
+                // Поля взяты из ReactLogin.js Роблокса: {ctype, cvalue, password, …}.
+                // Отправка «username» вместо «cvalue» даёт code=3 «Username and Password are
+                // required» даже при корректном CSRF.
                 string CType = Username.Contains("@") ? "Email" : "Username";
                 JObject Body = new JObject
                 {
@@ -146,8 +136,8 @@ namespace RBX_Alt_Manager.Classes
                     {
                         if (Csrf.Length > 0) Msg.Headers.TryAddWithoutValidation("x-csrf-token", Csrf);
 
-                        // Повтор после доказательства работы — дословно как их интерцептор:
-                        // rblx-challenge-id + rblx-challenge-type + rblx-challenge-metadata.
+                        // Повтор после proof-of-work: заголовки rblx-challenge-id,
+                        // rblx-challenge-type и rblx-challenge-metadata, как у их интерцептора.
                         if (Attestation != null)
                         {
                             Msg.Headers.TryAddWithoutValidation("rblx-challenge-type", "proofofwork");
@@ -191,8 +181,8 @@ namespace RBX_Alt_Manager.Classes
 
                             TryHeader(Resp, "rblx-challenge-type", out Res.ChallengeType);
                             TryHeader(Resp, "rblx-challenge-metadata", out Res.ChallengeMeta);
-                            // Их интерцептор трогает челлендж только когда на ответе есть все три
-                            // rblx-challenge-* сразу, и id обязателен в повторе.
+                            // Челлендж считается выданным только когда есть все три заголовка
+                            // rblx-challenge-*; в повторе обязателен rblx-challenge-id.
                             TryHeader(Resp, "rblx-challenge-id", out Res.ChallengeId);
 
                             int Rate;
@@ -220,8 +210,8 @@ namespace RBX_Alt_Manager.Classes
                                 return Res;
                             }
 
-                            // 403 с требованием доказать работу — единственный случай, где повтор
-                            // имеет смысл: нагрузку сервер выдал клиенту, значит решать клиенту.
+                            // 403 с челленджем proofofwork — единственный случай, когда повтор
+                            // осмыслен: задача выдана этому же клиенту.
                             bool PowAsked = Res.Status == 403 && Attestation == null &&
                                 Res.ChallengeMeta.Length > 0 &&
                                 (Res.ChallengeType.IndexOf("proofofwork", StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -231,8 +221,8 @@ namespace RBX_Alt_Manager.Classes
                             {
                                 if (Res.Status == 403 && Res.ChallengeType.Length > 0)
                                     Say("потребован челлендж типа «" + Res.ChallengeType +
-                                        "» — это не доказательство работы, решить его нечем: нужен " +
-                                        "человеческий ввод. Повтор не делается.");
+                                        "» — proof-of-work здесь не помогает, нужен ручной ввод; " +
+                                        "повтор не делается.");
 
                                 if (Res.TwoStepRequired) Say("аккаунт просит двухшаговую проверку");
 
@@ -244,12 +234,12 @@ namespace RBX_Alt_Manager.Classes
 
                             if (string.IsNullOrEmpty(Attestation))
                             {
-                                Say("доказательство работы не собрано — повторять нечем");
+                                Say("proof-of-work не решён — повтор не делается");
                                 return Res;
                             }
 
-                            Say("rblx-challenge-metadata собрано (" + Attestation.Length +
-                                " Б) — повторяю POST с тройкой challenge-заголовков");
+                            Say("proof-of-work решён (" + Attestation.Length +
+                                " Б) — повторяю POST с challenge-заголовками");
                         }
                     }
                 }
@@ -259,12 +249,12 @@ namespace RBX_Alt_Manager.Classes
             }
         }
 
-        // ───────────────────────── доказательство работы
+        // ---------- proof-of-work ----------
 
         /// <summary>
-        /// Полный цикл: sessionId из нагрузки → GET pow-puzzle → A^(2^T) mod N → POST pow-puzzle →
-        /// base64({"redemptionToken":…,"sessionId":…}) для повтора исходного запроса.
-        /// Причина отказа всегда в логе, с настоящими ответами сервера.
+        /// Полный цикл: sessionId из challenge-метаданных → GET pow-puzzle → A^(2^T) mod N →
+        /// POST pow-puzzle → base64({"redemptionToken":…,"sessionId":…}) для повтора входа.
+        /// Причина отказа пишется в журнал вместе с ответом сервера.
         /// </summary>
         private static async Task<string> SolveProofOfWorkAsync(HttpClient Http, string MetaB64,
             string ChallengeId, string Csrf, Action<string> Say, CancellationToken Ct, int BudgetSec = 120)
@@ -282,10 +272,10 @@ namespace RBX_Alt_Manager.Classes
                 return null;
             }
 
-            if (SessionId.Length == 0) { Say("в нагрузке нет sessionId — решать не на чем"); return null; }
+            if (SessionId.Length == 0) { Say("в challenge-метаданных нет sessionId"); return null; }
 
-            // Две формы одного эндпоинта: с sessionID и без (сессия из куки) — Роблокс в разных
-            // версиях клиента просит то одну, то другую, и «задачи нет» честно только когда пусты обе.
+            // Две формы одного эндпоинта: с sessionID и без (сессия берётся из куки).
+            // «Задачи нет» фиксируется только если обе ничего не дали.
             string[] PuzzleUrls =
             {
                 Gateway + "/proof-of-work-service/v1/pow-puzzle?sessionID=" + Uri.EscapeDataString(SessionId),
@@ -317,11 +307,9 @@ namespace RBX_Alt_Manager.Classes
                     continue;
                 }
 
-                // Сюда же попал статус: разбор получал строку «200 {"puzzleType":…}»,
-                // Newtonsoft читал число 200 как готовый JSON и ругался «Additional text
-                // encountered … position 4» на настоящую, успешно выданную задачу (замер
-                // 04.12.2026, 02:09 —Roblox отдал 200 с puzzleType/artifacts, а мы сказали
-                // «задача не выдана» и ушли в браузер). Тело и подпись журнала — разные строки.
+                // ParsePuzzle получает только тело: раньше к строке подмешивался код статуса,
+                // Newtonsoft читал «200 {...}» как битый JSON (Additional text encountered),
+                // и успешно выданная задача считалась отсутствующей. Тело и журнал — разные строки.
                 LastRaw = Shown;
 
                 string Err;
@@ -354,12 +342,12 @@ namespace RBX_Alt_Manager.Classes
                 }
                 catch (OperationCanceledException)
                 {
-                    Say("не досчитал за " + BudgetSec + " с (T=" + T + ") — сброшено");
+                    Say("расчёт не уложился в " + BudgetSec + " с (T=" + T + ")");
                     return null;
                 }
                 catch (Exception x)
                 {
-                    Say("арифметика встала: " + x.Message);
+                    Say("ошибка расчёта: " + x.Message);
                     return null;
                 }
             }
@@ -378,7 +366,7 @@ namespace RBX_Alt_Manager.Classes
                     Content = new StringContent(
                         new JObject
                         {
-                            // именно sessionID (заглавные ID — как в их клиенте)
+                            // поле называется sessionID — как в клиенте Роблокса
                             ["sessionID"] = SessionId,
                             ["solution"] = Solution,
                         }.ToString(Formatting.None), Encoding.UTF8, "application/json"),
@@ -415,26 +403,24 @@ namespace RBX_Alt_Manager.Classes
 
             if (Token.Length == 0)
             {
-                Say("решение принято не было: HTTP " + ReplyStatus + " · " + Cut(Reply, 240) +
+                Say("решение не принято: HTTP " + ReplyStatus + " · " + Cut(Reply, 240) +
                     (Correct ? "" : " (answerCorrect=ложь)"));
                 return null;
             }
 
             Say("принято, redemptionToken " + Token.Length + " Б");
 
-            // Решение принято — но это только первая ступень той же задачи. Веб-клиент Роблокса
-            // всегда добирает её вызовом challenge/v1/continue (снят 04.12.2026 живым браузером:
-            // proofofwork → captchav2 → chef → пусто). Без него повторный POST входа отвечает
-            // «Challenge failed to authorize request» при уже выданном redemptionToken
-            // (замер 05.12.2026 тем же кодом), и задача выглядит нерешаемой, хотя решена.
+            // Принятое решение — ещё не конец: веб-клиент Роблокса продолжает цепочку задачи
+            // вызовом challenge/v1/continue. Без него повторный POST входа отвечает
+            // «Challenge failed to authorize request», даже если redemptionToken уже выдан.
             string Next = await ContinueChallengeAsync(Http, ChallengeId, SessionId, Token, Csrf, Say, Ct);
 
             if (Next == null) return null;
 
             if (Next.Length > 0)
             {
-                Say("Роблокс открыл следующую ступень той же задачи: «" + Next +
-                    "» — её чистым HTTP не решить, нужно окно браузера");
+                Say("следующая ступень задачи: «" + Next +
+                    "» — чистым HTTP не решается, нужно окно браузера");
                 return null;
             }
 
@@ -442,20 +428,17 @@ namespace RBX_Alt_Manager.Classes
                 new JObject { ["redemptionToken"] = Token, ["sessionId"] = SessionId }.ToString(Formatting.None)));
         }
 
-        /// <summary>A^(2^T) mod N — ровно то же, что считает их воркер (T подряд квадратных
-        /// взятий по модулю N), только на BigInteger: 2048-битный модуль за секунды, а не «пока
-        /// фоновая вкладка не умрёт». Чанками — чтобы отмена работала на любом T.</summary>
+        /// <summary>A^(2^T) mod N на BigInteger: T подряд возведений в квадрат по модулю N.
+        /// Считается чанками, чтобы отмена работала при любом T.</summary>
         private static string Solve(string NDec, string ADec, long T, CancellationToken Ct)
         {
             BigInteger N = BigInteger.Parse(NDec, CultureInfo.InvariantCulture);
             BigInteger X = BigInteger.Parse(ADec, CultureInfo.InvariantCulture) % N;
             const int Chunk = 2048;
 
-            // Счётчик ведёт ТОЛЬКО внутренний цикл: наружный обязан инкрементироваться сам,
-            // иначе Done уходит на Done + Chunk + Chunk и возведений делается ровно половина.
-            // На этом и спотыкались: при T=400000 считали 200000, Роблокс отвечал
-            // «answerCorrect:false, IncorrectAnswer» (замер 04.12.2026 03:40), и задача
-            // казалась нерешаемой, хотя арифметика в комментарии правильная.
+            // Счётчик ведёт только внутренний цикл: внешний инкрементируется самим циклом.
+            // Если прибавлять Chunk к Done снаружи, часть возведений пропускается
+            // (приблизительно половина от T) и Роблокс отвечает IncorrectAnswer.
             for (long Done = 0; Done < T;)
             {
                 Ct.ThrowIfCancellationRequested();
@@ -467,20 +450,18 @@ namespace RBX_Alt_Manager.Classes
             return X.ToString(CultureInfo.InvariantCulture);
         }
 
-        /// <summary>Поля ищу синонимами: Роблокс имеет право переименовать их в следующем
-        /// релизе, и тогда в логе должен оказаться настоящий ответ, а не «непонятно, что считать».</summary>
         /// <summary>
-        /// Закрывает выданную задачу: POST /challenge/v1/continue с тем же challengeId и
-        /// вложенной строкой {"redemptionToken":…,"sessionId":…} в challengeMetadata — форма
-        /// снята с настоящего веб-клиента. Возвращает тип СЛЕДУЮЩЕЙ ступени этой же задачи
-        /// ('' — цепочка закрыта, вход можно повторять) либо null, если вызов не удался.
+        /// Вызывает /challenge/v1/continue с тем же challengeId и
+        /// {"redemptionToken":…,"sessionId":…} в challengeMetadata (форма с веб-клиента).
+        /// Возвращает тип следующей ступени цепочки задачи ('' — цепочка закрыта)
+        /// или null, если вызов не удался.
         /// </summary>
         private static async Task<string> ContinueChallengeAsync(HttpClient Http, string ChallengeId,
             string SessionId, string Token, string Csrf, Action<string> Say, CancellationToken Ct)
         {
             if (string.IsNullOrEmpty(ChallengeId))
             {
-                Say("в ответе на вход не было challengeId — закрыть задачу нечем");
+                Say("в ответе на вход нет challengeId — закрыть задачу нечем");
                 return null;
             }
 
@@ -526,7 +507,7 @@ namespace RBX_Alt_Manager.Classes
                 string Next = (string) Root["challengeType"] ?? "";
 
                 Say("continue ответил HTTP " + Status + ", следующая ступень: " +
-                    (Next.Length == 0 ? "пусто — задача закрыта, вход можно повторять" : "«" + Next + "»"));
+                    (Next.Length == 0 ? "пусто — цепочка закрыта" : "«" + Next + "»"));
 
                 return Next;
             }
@@ -594,7 +575,7 @@ namespace RBX_Alt_Manager.Classes
             return null;
         }
 
-        // ───────────────────────── обвязка
+        // ---------- обвязка ----------
 
         private static bool TryHeader(HttpResponseMessage Resp, string Name, out string Value)
         {
@@ -646,7 +627,7 @@ namespace RBX_Alt_Manager.Classes
             catch { }
         }
 
-        /// <summary>UA из реально установленного Chrome, в урезанной форме, которую Chrome шлёт сам.</summary>
+        /// <summary>UA из установленного Chrome в форме, которую Chrome отправляет сам.</summary>
         public static string ChromeUserAgent()
         {
             try
@@ -666,9 +647,9 @@ namespace RBX_Alt_Manager.Classes
             catch { return ""; }
         }
 
-        /// <summary>Строка из proxies.txt по тем же правилам, что у браузерного пути: случайный
-        /// порядок, проверка коротким запросом, не больше ProxyTestLimit попыток. Пусто — значит
-        /// идти напрямую.</summary>
+        /// <summary>Строка из proxies.txt по тем же правилам, что и браузерный путь: случайный
+        /// порядок, проверка коротким запросом, не больше ProxyTestLimit попыток. Пустая строка —
+        /// подключение напрямую.</summary>
         public static string PickProxyLine()
         {
             try
@@ -734,10 +715,9 @@ namespace RBX_Alt_Manager.Classes
     }
 
     /// <summary>
-    /// Компактный трейс входа — по образцу RobloxKeeper: одна строка на одно принятое решение,
-    /// а не дамп заголовков. Цель — чтобы после неудачной попытки по файу было видно, НА КАКОМ
-    /// ШАГЕ всё встало (CSRF / пароль / тип челленджа / выдача задачи / решение / повтор), и с
-    /// настоящими ответами сервера. Куки и токены в файл не пишутся целиком.
+    /// Компактный журнал попытки входа: одна строка на одно решение, без дампов заголовков.
+    /// По файлу видно, на каком шаге встала попытка (CSRF, пароль, тип челленджа, выдача
+    /// задачи, решение, повтор), с ответами сервера. Куки и токены целиком не пишутся.
     /// </summary>
     internal static class LoginTrace
     {

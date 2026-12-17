@@ -663,11 +663,10 @@ namespace RBX_Alt_Manager
             AccountsView.InvokeIfRequired(() => AccountsView.UpdateObject(account));
 
         // HintUsername — имя, введённое в диалоге добавления (внутри куки его нет).
-        // Добавление без проверки (факт 07.12.2026, Quicfr0755): my/account/json иногда не
-        // отдаёт данные залокленному аккаунту (/not-approved — кука при этом живая, лок
-        // снимается за десятки секунд). Если проверка не прошла и задан HintUsername —
-        // добавляем аккаунт с этим именем (UserID = -1 «неизвестен»), а не выбрасываем
-        // куку. Без имени — прежнее поведение: вернуть null.
+        // Добавление без проверки: my/account/json иногда не отдаёт данные заблокированному
+        // аккаунту (/not-approved — кука при этом живая, лок снимается за десятки секунд).
+        // Если проверка не прошла и задан HintUsername — добавляем аккаунт с этим именем
+        // (UserID = -1 «неизвестен»), а не выбрасываем куку. Без имени — вернуть null.
         public static Account AddAccount(string SecurityToken, string Password = "", string AccountJSON = null, string HintUsername = null)
         {
             Account account = new Account(SecurityToken, AccountJSON);
@@ -692,12 +691,11 @@ namespace RBX_Alt_Manager
                 {
                     AccountsList.Add(account);
 
-                    // Факт 05.12.2026 23:57: аккаунт добавился в AccountsList и сохранился,
-                    // но строки в списке не появилось. Причина: RefreshView(account) вызывает
-                    // только UpdateObject — в ObjectListView это перерисовка УЖЕ существующей
-                    // модели, новой строки она не создаёт. Для нового аккаунта просим полную
-                    // пересборку: список держит живой ссылки на AccountsList, BuildList()
-                    // перечитывает его (тот же путь, что загрузка при запуске).
+                    // Аккаунт добавлен в AccountsList и сохранён, но строка в списке не
+                    // появилась: RefreshView(account) вызывает только UpdateObject —
+                    // в ObjectListView это перерисовка уже существующей модели, новой строку
+                    // она не создаёт. Для нового аккаунта нужна полная пересборка: BuildList()
+                    // перечитывает AccountsList (тот же путь, что загрузка при запуске).
                     Instance.RefreshView();
                 }
 
@@ -713,8 +711,8 @@ namespace RBX_Alt_Manager
 
                 if (exists != null)
                 {
-                    // Имя уже в списке: проверенный аккаунт не трогаем; незаverified —
-                    // меняем куку/пароль на новые (повторное добавление аккаунт не теряет).
+                    // Имя уже в списке: проверенный аккаунт не трогаем; непроверенному —
+                    // обновляем куку и пароль (повторное добавление аккаунт не теряет).
                     if (exists.UserID > 0)
                         return exists;
 
@@ -725,7 +723,7 @@ namespace RBX_Alt_Manager
                     SaveAccounts(true);
                     Instance.RefreshView(exists);
 
-                    Program.Logger.Warn($"[добавление] {exists.Username}: кука заменена, проверка по-прежнему не проходит (аккаунт, видимо, ещё локен).");
+                    Program.Logger.Warn($"[добавление] {exists.Username}: кука заменена, проверка по-прежнему не проходит (аккаунт, вероятно, ещё заблокирован).");
                     return exists;
                 }
 
@@ -741,7 +739,7 @@ namespace RBX_Alt_Manager
                 // Полная пересборка — новая модель (см. коммент в проверенной ветке).
                 Instance.RefreshView();
 
-                Program.Logger.Info($"[добавление] {HintUsername}: добавлен без проверки — my/account/json не вернул данные (аккаунт, видимо, локен /not-approved); UserID=-1, кука сохранена (длина {SecurityToken.Length}).");
+                Program.Logger.Info($"[добавление] {HintUsername}: добавлен без проверки — my/account/json не вернул данные (вероятно, /not-approved, аккаунт заблокирован); UserID=-1, кука сохранена (длина {SecurityToken.Length}).");
                 return account;
             }
 
@@ -1254,7 +1252,7 @@ namespace RBX_Alt_Manager
         private void AccountManager_Shown(object sender, EventArgs e)
         {
             if (!UpdateMultiRoblox() && !General.Get<bool>("HideRbxAlert"))
-                MessageBox.Show("ВНИМАНИЕ: Roblox запущен. Мультизапуск не работает, пока не перезапустить менеджер с закрытым Roblox.", "Roblox Account Manager", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Roblox запущен: мультизапуск не заработает, пока менеджер не перезапущен при закрытом Roblox.", "Roblox Account Manager", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
             int Major = Environment.OSVersion.Version.Major, Minor = Environment.OSVersion.Version.Minor;
 
@@ -1357,12 +1355,13 @@ namespace RBX_Alt_Manager
         private static readonly object MultiLock = new object();
 
         // Мьютекс «ROBLOX_singletonMutex» — отказ клиента запускать второй инстанс.
-        // Держа его, RAM добивается мультизапуска. Раньше попытка была ровно одна —
-        // при старте приложения: если в этот момент была открыта игра, мьютекс был занят,
-        // а флаг-то уже «включён» — отсюда жалоба «включено, но после перезапуска RAM
-        // нужно щёлкнуть галкой off/on». Теперь та же функция вызывается ещё и перед
-        // запуском клиента (Account.JoinServer): к этому моменту прошлый клиент обычно
-        // уже закрыт. Вызов дешёвый: если мьютекс уже наш — просто ничего не делаем.
+        // Держа его, RAM добивается мультизапуска. Раньше мьютекс захватывался только
+        // при старте приложения: если в этот момент была открыта игра, попытка не удавалась,
+        // и повторной попытки не было — после перезапуска RAM мультизапуск выглядел
+        // включённым, но не работал, пока настройку не переключат заново. Теперь та же
+        // функция вызывается ещё и перед запуском клиента (Account.JoinServer): к этому
+        // моменту прошлый клиент обычно уже закрыт. Вызов дешёвый: если мьютекс уже наш —
+        // ничего не делаем.
         public bool UpdateMultiRoblox()
         {
             bool Enabled = General.Get<bool>("EnableMultiRbx");
@@ -1444,11 +1443,10 @@ namespace RBX_Alt_Manager
         {
             if (PuppeteerSupported)
             {
-                // Данные спрашиваем здесь, а не в окне Roblox. С логином и паролем вход — это
-                // один POST к auth.roblox.com: аккаунт появляется в списке за секунду, и в этом
-                // пути нет ни профиля Chrome, ни задач «verify you are human», ни пузырей про
-                // флаги командной строки. Окно браузера остаётся запасом: кнопка «Через
-                // браузер» и тот же путь открывается сам, если Роблокс попросит человека.
+                // Данные спрашиваем здесь, а не в окне входа: логин и пароль подставляются
+                // в форму встроенного браузера (WebView2). Кнопка «Через браузер» открывает
+                // то же окно без подстановки — челленджи, двухшаговую проверку и passkey
+                // пользователь доводит сам.
                 Forms.LoginPrompt Prompt = new Forms.LoginPrompt();
 
                 if (Prompt.ShowDialog(this) != DialogResult.OK)
@@ -1465,9 +1463,8 @@ namespace RBX_Alt_Manager
                 // Сама попытка входа тоже должна быть видна в журнале: без этой строки нельзя
                 // отличить «кнопку не нажимали» от «нажали, и вход встал».
                 Program.Logger.Info("[Add] Нажали «Добавить» — " +
-                    (ViaBrowser ? $"для «{User}» просят окно браузера"
-                                : $"вход «{User}» запросом к Роблоксу, без окна") +
-                    $" (движок на случай окна: {(AccountBrowser.ResolveInstalledChrome() != null ? "установленный Chrome" : "Chrome for Testing")})");
+                    (ViaBrowser ? $"вход «{User}» в окне браузера, данные не подставлены"
+                                : $"вход «{User}» в окне браузера, данные подставлены"));
 
                 try
                 {
@@ -1764,15 +1761,14 @@ namespace RBX_Alt_Manager
 
             AltManagerWS?.Stop();
 
-            // Мультизапуск (факт пользователя, 06.12): при выходе RAM игры оставались
-            // жить, держали «ROBLOX_singletonMutex», и после перезапуска мульти не
-            // включался, пока все окна не закроешь руками и галку не перещёлкаешь.
-            // При включённом EnableMultiRbx просим игры закрыться вместе с RAM: на
-            // следующем старте мьютекс свободен и настройка работает сразу, без
-            // перещёлкивания. Закрытие мягкое — CloseMainWindow (это как крестик в
-            // окне; жёсткий Kill посреди игры портит состояние клиента — см.
-            // AutoCloseLastProcess), Kill только недобитым через 3 с. Вне мульти —
-            // поведение не меняем: игры переживают выход RAM, как раньше.
+            // Мультизапуск: при выходе RAM игры оставались жить, держали
+            // «ROBLOX_singletonMutex», и после перезапуска мульти не включался, пока
+            // все окна не закрыты вручную. При включённом EnableMultiRbx просим игры
+            // закрыться вместе с RAM: на следующем старте мьютекс свободен и настройка
+            // работает сразу. Закрытие мягкое — CloseMainWindow (как крестик в окне;
+            // жёсткий Kill посреди игры портит состояние клиента — см.
+            // AutoCloseLastProcess), Kill только не закрывшимся через 3 с.
+            // Вне мульти поведение не меняется: игры переживают выход RAM.
             if (General.Get<bool>("EnableMultiRbx"))
                 try
                 {

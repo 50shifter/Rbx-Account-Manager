@@ -23,12 +23,12 @@ namespace RBX_Alt_Manager
 
         public static readonly ILog Logger = LogManager.GetLogger("Account Manager");
 
-        // Фоновый шум браузера. Из «выстрелил и забыл» запуска браузера (конструктор Account,
-        // AccountManager.ShowUrl) в несобранные исключения прилетает внутренность PuppeteerSharp:
+        // Фоновый шум браузера: из «выстрелил и забыл» запусков браузера (конструктор Account,
+        // AccountManager.ShowUrl) в несобранные исключения прилетает внутренность PuppeteerSharp —
         // обрыв контекста выполнения при навигации, закрытый таргет, потерянная сессия CDP.
-        // Страница просто пережила навигацию во время опроса — это не падение. Раньше такое
-        // писалось в log.txt как FATAL с полным дампом стек-трейса (сотни строк за эпизод), и
-        // на фоне этого шума настоящее падение было не найти.
+        // Страница просто пережила навигацию во время опроса; падением это не является.
+        // Раньше такие исключения писались в log.txt как FATAL с полным стек-трейсом,
+        // и настоящее падение тонуло в этом шуме.
         private static DateTime _lastBenignNoiseUtc = DateTime.MinValue;
 
         private static readonly string[] BenignNoiseSigns = new[]

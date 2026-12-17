@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -14,13 +14,12 @@ namespace RBX_Alt_Manager.Classes
     /// сворачивает мгновенно и сам переклеивает прокрутку. Наша роль — записать результат в
     /// GroupStore (событие GroupStateChanged) и восстановить его при следующей перестройке
     /// групп (GroupFormatter), а также вернуть экран туда, где человек работал, потому что
-    /// контрол при этом уезжает наверх. Сами мы состояние группы не меняем ничем: ни
-    /// перестройкой ради одной группы, ни LVM_SETGROUPINFO — три захода подряд именно эти
-    /// попытки и заканчивались тем, что сворачивание переставало работать.
+    /// контрол при этом уезжает наверх. Сами мы состояние группы не меняем: ни
+    /// перестройкой ради одной группы, ни LVM_SETGROUPINFO — обе попытки ломали сворачивание.
     ///
     /// Порядок. ObjectListView 2.9 сортирует группы только по OLVGroup.SortValue, поэтому ранг
     /// кладётся в GroupFormatter (он вызывается до сортировки; AfterCreatingGroups приходит
-    /// после — проверено отдельным харнессом), а компарер — в GroupingParameters в
+    /// после), а компарер — в GroupingParameters в
     /// BeforeCreatingGroups. Перенос группы за заголовок сделан на мышиных событиях списка:
     /// нажатие, за которым прошло больше DragSize, — перенос; нажатие без движения — обычный
     /// клик, и он принадлежит контролу.
@@ -95,7 +94,7 @@ namespace RBX_Alt_Manager.Classes
             AccountManager.AccountsList.Where(a => !string.IsNullOrEmpty(a.Group)).Select(a => a.Group).Distinct(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
-        /// Порядок групп. берётся из нашего же порядка, а не из View.OLVGroups: тот доступ
+        /// Порядок групп берётся из нашего же порядка, а не из View.OLVGroups: тот доступ
         /// перестраивает группы, а вызывается это из обработчика мыши.
         /// </summary>
         private List<string> OrderedNames()
